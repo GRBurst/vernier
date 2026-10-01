@@ -194,3 +194,33 @@ Verdict is `PASSED`, `FAILED` or `NOT_RUN` (with reason).
     6. M3a criterion 6: the head may be of any part of speech and is still called the verb (before pass 1: the head verb).
     7. M3a criterion 6: the distance counts parser tokens with a letter or digit, not *Word*s (before pass 1: words).
     8. M5 criterion 3: a readable file with a sentence that cannot be parsed or located is reported in no format (plan-M5: the JSON lists every readable file).
+
+## Clarification — 2026-09-30
+
+- Verdict: PASSED
+- Date: 2026-09-30
+- Decided by: the user (question batch, 2026-09-30)
+- Open questions: 8, each → criterion:
+  - Scope: per-sentence values are library API; the command line shows a sentence's values only in its diagnostic → confirmed as built (Scope). User's note: the main goal is a diagnosis of the whole document; per-sentence output may be an addition; a document-level value should by default be the highest complexity found, not the average → BACKLOG item 11 (delta to specify).
+  - M3a 2: several projected roots, MDD over content dependencies (N − R), absent without one → confirmed as built (M3a 2, 3).
+  - M3a 4: depth from a projected root, content tokens only → confirmed as built (M3a 4).
+  - M3a 5: only content tokens count as clauses → confirmed as built (M3a 5).
+  - M3a 6a: subject before its head → confirmed as built (M3a 6).
+  - M3a 6b: head of any part of speech, called "verb" in the diagnostic → confirmed as built (M3a 6).
+  - M3a 6c: tokens with a letter or digit counted between subject and head → confirmed as built (M3a 6).
+  - M5 3: a file with a sentence that cannot be parsed or located is reported in no format → confirmed as built (M5 3, M5 Implementation Details).
+- Also decided: PROCESS Phase 2 Clarification maps every answer to a named criterion, Non-Goal or BACKLOG item and fails when one has none (audit 017's rule).
+
+## Spec-Approval — 2026-09-30
+
+- Verdict: PASSED
+- Date: 2026-09-30
+- Decided by: the user ("Approve spec 001", with the markers resolved as above). `**Status:**` → `Approved`; later changes go through deltas in `history/`.
+- Residue carried: the review gate stopped after pass 4 (FAILED, see above); its pass-4 repairs were not re-reviewed.
+
+## Comprehension — 2026-09-30
+
+- Verdict: NOT_RUN — the user chose "Skip Comprehension for now".
+- Date: 2026-09-30
+- Questions (written by a fresh-context reviewer from spec.md only): kept for the next session (Q1 exit codes across a too-long, an unparsable and a flagged file; Q2 what runs without a model; Q3 what a LongSentence-only diagnostic lists). Expected answers are held back from the user until they answer.
+- Consequence: owed before any milestone is marked `DONE` (BACKLOG item 2).

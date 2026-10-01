@@ -37,7 +37,7 @@ Mark every unknown `[NEEDS CLARIFICATION: … Fallback: …]`. Commit the draft 
 ### Phase 2 — Review and human gates
 
 1. **Adversarial review** in a fresh context: the reviewer gets the spec and the repository, never the authoring session, and must name concrete defects. A finding is *blocking* when repairing it changes what a criterion requires or shows the spec says something false. Repair, commit, re-review; stop when a pass has no blocking finding, or after 4 passes — record what is left in the spec's `gates.md`.
-2. **Clarification** (human): every `[NEEDS CLARIFICATION]` answered; answers written into the spec.
+2. **Clarification** (human): every `[NEEDS CLARIFICATION]` answered; answers written into the spec. The gate record maps each answer to the criterion, Non-Goal or BACKLOG item that carries it; an answer without one fails the gate (audit 017; added by the user 2026-09-30).
 3. **Spec-Approval** (human): the user confirms the criteria are unambiguous, testable and complete. The spec's `**Status:**` becomes `Approved`, after which `just spec-check` refuses any remaining marker.
 4. **Comprehension** (human): the user restates the change in their own words, and answers three questions a fresh-context reviewer wrote from the spec (not from the authoring session, which holds the answers).
 
