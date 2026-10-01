@@ -573,3 +573,55 @@ Min-words sweep for Longest center-embedding (words between subject and verb; 0 
 
 Median whole-file value: –. Files where extreme (all) is on a sentence of ≤3 words: 0/4.
 
+
+
+## Candidate filters (review pass 1 of delta 001, 2026-10-01)
+
+Program: `document-worst-case/floor.rs` (a second binary of the same scratch crate, `src/bin/floor.rs`; `cargo run --release --offline --bin floor`).
+Corpus: the tracked `*.md` files at the time of the run, now 58 (this measurement and the delta draft added two), 2225 sentences.
+"Unterminated" = the sentence's source text, with trailing whitespace, `*`, `_`, `)`, quotes, `]` and backticks removed, does not end in `.`, `?` or `!`; 274 sentences are unterminated.
+"Audit 3:3 metadata" = the worst sentence of a `docs/audits/` file is its `**Severity:** … **Tags:** …` paragraph, one sentence of 6–9 words in vernier's segmentation (lines read as spaces).
+
+| filter | metric | median worst | files with a worst | worst on unterminated (.?!) | worst on audit 3:3 metadata |
+|---|---|---|---|---|---|
+| all | FRE | 3.345 | 58 | 20 | 13 |
+| all | FKGL | 20.200 | 58 | 8 | 4 |
+| all | Fog | 22.743 | 58 | 8 | 3 |
+| all | nomz | 0.167 | 58 | 32 | 25 |
+| >=4w | FRE | 16.770 | 58 | 16 | 13 |
+| >=4w | FKGL | 19.434 | 58 | 7 | 4 |
+| >=4w | Fog | 22.400 | 58 | 7 | 3 |
+| >=4w | nomz | 0.167 | 58 | 26 | 25 |
+| >=8w | FRE | 20.380 | 58 | 4 | 2 |
+| >=8w | FKGL | 19.017 | 58 | 2 | 0 |
+| >=8w | Fog | 22.000 | 58 | 2 | 0 |
+| >=8w | nomz | 0.100 | 58 | 7 | 6 |
+| ends .?! | FRE | 18.405 | 58 | 0 | 0 |
+| ends .?! | FKGL | 19.434 | 58 | 0 | 0 |
+| ends .?! | Fog | 22.204 | 58 | 0 | 0 |
+| ends .?! | nomz | 0.091 | 58 | 0 | 0 |
+| ends .?!:; | FRE | 17.932 | 58 | 6 | 0 |
+| ends .?!:; | FKGL | 20.200 | 58 | 3 | 0 |
+| ends .?!:; | Fog | 22.743 | 58 | 3 | 0 |
+| ends .?!:; | nomz | 0.091 | 58 | 8 | 0 |
+| ends .?! & >=4w | FRE | 19.734 | 58 | 0 | 0 |
+| ends .?! & >=4w | FKGL | 19.017 | 58 | 0 | 0 |
+| ends .?! & >=4w | Fog | 22.000 | 58 | 0 | 0 |
+| ends .?! & >=4w | nomz | 0.083 | 58 | 0 | 0 |
+
+Unterminated sentences by length: <4 78 | 4-7 99 | 8-25 90 | >25 7.
+The seven unterminated sentences of more than 25 words are real prose: quoted license text, list items ending in `:` or `;`, a list of words:
+
+- docs/specs/001-vernier/2026-09-26-vernier-open-questions-answered.md: LINDAT (UDPipe 1 models): *"This item is Publicly Available and licens …xmlui/handle/11234/1-3131
+- docs/specs/001-vernier/gates.md: Decided by: the user (markers 1, 9, 11 directly; the other ten by acce …be written into the spec)
+- docs/specs/001-vernier/gates.md: The pass-1 repair (8723cc6) had written three code defects into the sp …ed requirements restored:
+- docs/specs/001-vernier/plan-M5.md: one `warning[CognitiveOverload]` diagnostic per flagged sentence, poin …th the flags they raised;
+- docs/specs/001-vernier/research/licenses.md: "This item is Publicly Available and licensed under: Creative Commons  …xmlui/handle/11234/1-3131
+- docs/specs/001-vernier/research/licenses.md: Redistributions in binary form must reproduce the above copyright noti …udict/blob/master/LICENSE
+- docs/specs/001-vernier/research/metrics.md: apartment(s), attention, business(es), capacity/capacities, city/citie …universities, witness(es)
+
+Facts:
+- A 4-word floor leaves the metadata paragraph the worst nominalization ratio in all 25 audits and the worst FRE in 13; an 8-word floor in 6 and 2.
+- Requiring a terminator removes every metadata and label worst case, and leaves the median worst FKGL at 19.4 and Fog at 22.2 (unfiltered 20.2, 22.7); but it also drops the 7 long unterminated sentences above, and 90 of 8–25 words, from every worst value.
+- p90 equals the maximum only for files of at most 9 sentences (nearest rank: rank ⌈0.9·n⌉ = n iff n ≤ 9). In long files the gap is large: e.g. gates.md and spec.md (the tables above, FKGL).
+- A sentence of at most 3 content tokens has MDD ≤ 1.5 (at most 2 dependencies, each distance ≤ 2, total ≤ 3) and depth ≤ 2, so it cannot break the default syntactic limits (3.0, 5); the parsed pass agrees (no MDD extreme on such a sentence).
