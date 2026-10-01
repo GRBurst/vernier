@@ -112,8 +112,11 @@ VERNIER_TEST_MODEL=$PWD/.sdd/m3b-spike/models/rbeg-onnx cargo test --release --t
 
 ## Next action
 
-1. Delta 001 (BACKLOG 11): draft `docs/specs/001-vernier/history/delta-001-document-worst-case.md` with its open questions marked, backed by a measurement of per-document worst case against the current whole-file values on the repository's own Markdown; then ask the user.
-2. Then the user's by-hand review and Comprehension → milestones `DONE`.
+1. Delta 001 (`docs/specs/001-vernier/history/delta-001-document-worst-case.md`, PROPOSED; BACKLOG 11): review passes 1–4 done (6/2/2/1 blocking, all repaired; gate FAILED by count, pass-4 repairs unreviewed, see `gates.md`). Put its 8 markers to the user (floor for ratio scores, whole-file column, passive count, aggregate selector, `check` summary line, percentiles, unit of readability scores, run-level value); write answers into the delta, update the Non-Goals carriers; then Spec-Approval of the delta.
+2. Then plan M6 (`plan-M6.md`, tdd-implementation-planner) and implement; fold-back at the end (instructions in the delta's Implementation Details).
+3. Still owed for spec 001: Comprehension and the user's by-hand review → `DONE`.
+
+Measurement corpus for delta 001: `git worktree add --detach .sdd/d001-corpus ecabef0` (exists now), programs in `measurements/document-worst-case/`, built copy in `.sdd/d001-spike/` (run with `VERNIER_CORPUS=$PWD/../d001-corpus`).
 
 ## Known-bad approaches
 
