@@ -9,6 +9,8 @@ use vernier::position::LineIndex;
 use vernier::prose::SourceFormat;
 
 const ROOT: &str = "../..";
+/// The corpus root: `VERNIER_CORPUS` (a checkout of the pinned commit), else the repository.
+fn corpus() -> PathBuf { std::env::var_os("VERNIER_CORPUS").map_or_else(|| PathBuf::from(ROOT), PathBuf::from) }
 const MODEL: &str = ".sdd/m3b-spike/models/rbeg-onnx";
 const ORT_FALLBACK: &str = ".sdd/m3b-spike/onnxruntime/lib/libonnxruntime.so";
 /// vernier's CLI defaults (src/cli.rs).
@@ -116,12 +118,12 @@ fn sweep(out: &mut String, fam: &Fam, rows: &[Row]) {
 }
 
 fn git_ls(pattern: &str) -> Vec<String> {
-    let o = Command::new("git").args(["ls-files", pattern]).current_dir(ROOT).output().expect("git");
+    let o = Command::new("git").args(["ls-files", pattern]).current_dir(corpus()).output().expect("git");
     String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()
 }
 
 fn read(file: &str) -> (String, SourceFormat) {
-    let p = Path::new(ROOT).join(file);
+    let p = corpus().join(file);
     (std::fs::read_to_string(&p).expect("read"), SourceFormat::from_path(Path::new(file)))
 }
 
@@ -214,7 +216,7 @@ fn main() {
     if mode != "parsed" { surface(&mut out, &md); }
     if mode != "surface" {
         let mut audits = git_ls("docs/audits/*.md");
-        audits.sort_by_key(|f| std::fs::metadata(Path::new(ROOT).join(f)).map(|m| m.len()).unwrap_or(0));
+        audits.sort_by_key(|f| std::fs::metadata(corpus().join(f)).map(|m| m.len()).unwrap_or(0));
         let mut files = vec!["README.md".to_owned()];
         files.extend(audits.into_iter().take(3));
         if let Err(e) = parsed(&mut out, &files) {

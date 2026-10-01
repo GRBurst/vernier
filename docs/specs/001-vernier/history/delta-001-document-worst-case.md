@@ -14,15 +14,15 @@ This delta changes what `analyze` reports per file and what the JSON document ca
 
 ## Evidence
 
-From [measurements/document-worst-case.md](../measurements/document-worst-case.md) (56 tracked Markdown files, 2102 sentences, and its section *Candidate filters* on 58 files; parsed pass on 4 files, 38 sentences):
+From [measurements/document-worst-case.md](../measurements/document-worst-case.md) (the 56 tracked Markdown files of commit ecabef0, 2102 sentences, the corpus of every number below; parsed pass on 4 of them, 38 sentences):
 
 - 189 of 2102 sentences (9 %) have at most 3 words.
   Over all sentences, the worst value lies on such a sentence in 12 of 56 files for FRE, 7 for FKGL, 9 for Fog and 13 for the nominalization ratio, with values like FRE −132.6 and a ratio of 1.000, each on a one-word sentence.
 - Short metadata paragraphs are a second source: each audit's `**Severity:** … **Tags:** …` paragraph is one sentence of 6–9 words (its lines read as spaces).
   With a 4-word floor it is still the worst nominalization ratio in all 25 audits and the worst FRE in 13; with an 8-word floor in 6 and 2.
-- The median worst value over files, by floor: FKGL 20.2 (none), 19.4 (≥ 4 words), 19.0 (≥ 8); Fog 22.7, 22.4, 22.0; FRE 3.3, 16.8, 20.4; nominalization ratio 0.167, 0.167, 0.100.
-  Requiring a terminator (`.`, `?`, `!`) instead removes every metadata worst case, but also drops 97 unterminated sentences of 8 words or more, among them list items and quoted license text of more than 25 words.
-- The longest sentence is a count, never one of 3 words or fewer in the corpus; and a sentence of at most 3 content tokens has MDD ≤ 1.5 and tree depth ≤ 2, below the default limits, so no floor is needed for the syntactic metrics.
+- The median worst value over files, by floor: FKGL 20.2 (none), 19.4 (≥ 4 words), 19.0 (≥ 8); Fog 22.7, 22.4, 22.0; FRE 3.3, 16.8, 20.4; nominalization ratio 0.167, 0.167, 0.111.
+  Requiring a terminator (`.`, `?`, `!`) instead removes every metadata worst case, but also drops the 86 unterminated sentences of 8 words or more, among them list items and quoted license text of more than 25 words.
+- Sentence length needs no floor: a short sentence cannot be the longest. For the syntactic metrics a short sentence stays small (at most 3 content tokens: MDD ≤ 2.0, tree depth ≤ 2), and in the parsed pass no MDD extreme lies on a sentence of 3 words or fewer; so no floor for them either.
 - The 90th percentile equals the maximum in files of at most 9 sentences (nearest rank) and lies close below it in most files (median gap 2.05 FKGL, 2.75 Fog, 6.5 words), but far below it in long files (FKGL: gates.md 19.3 against 50.2, spec.md 29.0 against 55.8).
 
 ## MODIFIED
@@ -35,11 +35,11 @@ From [measurements/document-worst-case.md](../measurements/document-worst-case.m
 ### Definitions — *File metrics* (the entry, its table and the paragraph after it, replaced in full by the two entries below)
 
 - **Worst sentence of a metric:** among a file's candidate sentences for a metric, the first in the source whose value is the hardest to read: the lowest Flesch Reading Ease, and the highest value of every other sentence metric.
-  A sentence's center-embedding value is the largest number of words between subject and head among its center-embeddings (M3a criterion 6), and 0 when it has none.
+  A sentence's center-embedding value is the largest number of words between subject and head among its center-embeddings (M3a criterion 6); a sentence without a center-embedding has none and is no candidate (a center-embedding with 0 words between, possible when only punctuation lies between, has the value 0 and is a candidate).
   The candidates for Flesch Reading Ease, Flesch-Kincaid Grade, Gunning Fog and the nominalization ratio are the sentences of at least 8 words (M2's word count).
   [NEEDS CLARIFICATION: which sentences are candidates for the four ratio scores? Options measured: none excluded (a one-word label is the hardest sentence in up to 13 of 56 files); at least 4 words (the audits' metadata paragraph stays the worst nominalization ratio in all 25 audits); at least 8 words (in 6); only sentences ending in `.`, `?` or `!` (no metadata worst case left, but 97 long list items and quotes dropped). Fallback: at least 8 words, fixed, no flag.]
-  The candidates for sentence length are all sentences; for mean dependency distance, tree depth, subordinate clauses and center-embedding, the parsed sentences (a sentence too long for the model is not a candidate; M3b criterion 1's notice names it), and for mean dependency distance only those that have one.
-  A worst value of 0 for subordinate clauses, center-embedding or the nominalization ratio has no worst sentence: nothing was found, so no position is named.
+  The candidates for sentence length are all sentences; for mean dependency distance, tree depth, subordinate clauses and center-embedding, the parsed sentences (a sentence too long for the model is not a candidate; M3b criterion 1's notice names it), for mean dependency distance only those that have one, and for center-embedding only those that have one.
+  A worst value of 0 for subordinate clauses or the nominalization ratio has no worst sentence: nothing was found, so no sentence is named. When a file has parsed sentences but none with a center-embedding, its worst center-embedding is 0 without a worst sentence, read `none`.
 - **File metrics:** the metrics `analyze` reports per file, each with its label in the text table and its key in the JSON `metrics` object.
   A *count* has one value, the whole file's.
   A *sentence metric* has a worst value, the value of its worst sentence, with that sentence's position (the line and column of its first character, as in diagnostics); and some have a whole-file value too.
@@ -59,8 +59,8 @@ From [measurements/document-worst-case.md](../measurements/document-worst-case.m
   | mean dependency distance | `mean_dependency_distance` | sentence metric | pooled over the file (M3a criterion 2) (no sentence was parsed, `no parse`; or the parsed sentences have no content dependency, `no content dependency`) | as for the whole-file value |
   | tree depth | `tree_depth` | sentence metric | none | no sentence was parsed (`no parse`) |
   | subordinate clauses | `subordinate_clauses` | sentence metric | none | no sentence was parsed (`no parse`) |
-  | center-embedding | `center_embedding` | sentence metric, in words between subject and head | none | no sentence was parsed (`no parse`) |
-  | nominalization ratio | `nominalization_ratio`, and the whole-file count `nominalizations` (never absent) | sentence metric | over all words (M4) (the file has no word, `no words`) | the file has no word (`no words`), or no candidate (`no sentence of 8 words or more`) |
+  | center-embedding | `center_embedding` | sentence metric, in words between subject and head | none | no sentence was parsed (`no parse`); `none` (not absent) when no parsed sentence has one |
+  | nominalization ratio | `nominalization_ratio`, and the whole-file count `nominalizations`, a count beside it in `metrics` (never absent) | sentence metric | over all words (M4) (the file has no word, `no words`) | the file has no word (`no words`), or no candidate (`no sentence of 8 words or more`) |
   | passive voice | `passives` | count | the passive constructions in the file (no sentence was parsed, `no parse`) | — |
 
   "No sentence was parsed" has the meaning of spec 001: no `--model-path`, the file has no sentence, or every sentence too long for the model.
@@ -69,16 +69,23 @@ From [measurements/document-worst-case.md](../measurements/document-worst-case.m
 
 ### Provenance — one entry added
 
-- Changed by [delta 001](history/delta-001-document-worst-case.md) (approved by the user on <date>): each file's metrics report the worst sentence of each sentence metric with its position, beside the whole-file value; this replaces the sentence "The file metrics of this spec are whole-file values (see *File metrics*); the change to worst-case document values is BACKLOG item 11, to be specified as a delta." of the Provenance entry of 2026-09-30.
+- Changed by [delta 001](history/delta-001-document-worst-case.md) (approved by the user on <date>): each file's metrics report the worst sentence of each sentence metric with its position, beside the whole-file value; it carries out what the Provenance entry of 2026-09-30 names BACKLOG item 11, which stays as written.
 
 ## REMOVED
 
 ### M5 — two criteria, replaced by M6 criteria 6 and 7
 
-- [x] WHEN `--format json` is given and the run is not ended early by a usage error or by a model or ONNX Runtime that cannot be loaded (M5 criterion 2, M3b criterion 6), THE tool (`analyze` and `check` alike) SHALL print, after all files, one JSON document with `schema_version` 1 and `files`, …  (the whole criterion, M5 criterion 4 at the time of this delta).
-- [x] THE `analyze` command SHALL print per file, in the `text` and `compact` formats, M1's summary line followed by a table with a `metric`/`value` header … (the whole criterion, M5 criterion 6 at the time of this delta).
+- [x] WHEN `--format json` is given and the run is not ended early by a usage error or by a model or ONNX Runtime that cannot be loaded (M5 criterion 2, M3b criterion 6), THE tool (`analyze` and `check` alike) SHALL print, after all files, one JSON document with `schema_version` 1 and `files`, …  (the whole criterion, M5 criterion 3 at the time of this delta).
+- [x] THE `analyze` command SHALL print per file, in the `text` and `compact` formats, M1's summary line followed by a table with a `metric`/`value` header … (the whole criterion, M5 criterion 5 at the time of this delta).
 
-At fold-back, each is replaced by the sentence "Superseded by M6 criterion 6." or "… 7." as a plain bullet without a checkbox, so that M5 stays fully ticked and its numbering is kept.
+At fold-back, criterion 3 is replaced by the plain bullet (no checkbox) "Superseded by M6 criterion 6." and criterion 5 by "Superseded by M6 criterion 7.", so that M5 stays fully ticked and its numbering is kept.
+
+## MODIFIED — references only
+
+At fold-back, two references move to the criteria that now carry the text; the criteria stay ticked, their behaviour is unchanged:
+
+- M5 criterion 1: `(the source range of M5 criterion 3)` becomes `(the source range of M6 criterion 6)`.
+- M3a criterion 3: `(see *File metrics* and M5)` becomes `(see *File metrics* and M6)`.
 
 ## ADDED
 
@@ -89,47 +96,50 @@ Report the value and position of each file's worst sentence of every sentence me
 
 **Acceptance Criteria:**
 
-- [ ] THE engine SHALL return, for a list of analyzed sentences and a sentence metric, the worst value over its candidate sentences (Definitions, *Worst sentence of a metric*) and the source range of the first sentence that has it, or none when there is no candidate, and no source range when the worst value is 0 for subordinate clauses, center-embedding or the nominalization ratio.
+- [ ] THE engine SHALL return, for a list of analyzed sentences and a sentence metric, the worst value over its candidate sentences (Definitions, *Worst sentence of a metric*) and the source range of the first sentence that has it, or none when there is no candidate; and no source range when the worst value is 0 for subordinate clauses or the nominalization ratio, or when no candidate has a center-embedding.
 - [ ] THE worst value SHALL be at least as hard as every candidate's value and equal one of them; the worst of two concatenated sentence lists SHALL be the worse of their two worsts, the first list's on a tie (property tests).
 - [ ] THE worst FRE, FKGL and Fog of a file SHALL be the M2 scores of its worst sentence's own counts, not of the file's counts.
-- [ ] WHEN a file has no sentence, THE worst values of the surface sentence metrics SHALL be absent with the reason `no sentences`; WHEN it has sentences but none of 8 words or more, the worst FRE, FKGL, Fog and nominalization ratio SHALL be absent with the reason `no sentence of 8 words or more`, while the worst sentence length and the whole-file values SHALL be reported.
+- [ ] WHEN a file has no sentence, THE worst FRE, FKGL, Fog and sentence length SHALL be absent with the reason `no sentences`, and the worst nominalization ratio with `no words`; WHEN it has sentences but none of 8 words or more, the worst FRE, FKGL, Fog and nominalization ratio SHALL be absent with the reason `no sentence of 8 words or more`, while the worst sentence length and the whole-file values SHALL be reported.
 - [ ] THE position of a worst value SHALL be the line and column of its worst sentence's first character, the same that sentence's diagnostic shows when it is flagged.
-- [ ] WHEN `--format json` is given and the run is not ended early by a usage error or by a model or ONNX Runtime that cannot be loaded (M5 criterion 2, M3b criterion 6), THE tool (`analyze` and `check` alike) SHALL print, after all files, one JSON document with `schema_version` 2 and `files`, one object per file that was read and reported, with `path`, `metrics` and `diagnostics`; a file that cannot be read, or has a sentence that cannot be parsed or located (M5 Implementation Details), SHALL have no object. In `metrics`, a count SHALL be a number, or `null` when absent, under its key; a sentence metric SHALL be an object with `worst` (a number, or `null` when absent), `line` and `column` (its worst sentence's position, `null` when it has none) and, only for a metric with a whole-file value, `whole_file` (a number, or `null` when absent). Each diagnostic SHALL have `code` (`CognitiveOverload`), `severity` (`warning`), `message` (`Sentence exceeds human working-memory capacity`), `line` and `column` (the sentence's first character, as in the text format), `end_line` and `end_column` (exclusive: the position just past the sentence's last character, which is never whitespace, so markup closing after that character lies outside; the text format's underline ends on the character before it) and `flags` (each with `name`, `message` and `help`, the flag's advice of M5 criterion 9).
-- [ ] THE `analyze` command SHALL print per file, in the `text` and `compact` formats, M1's summary line followed by a table with the header `metric`, `worst`, `at`, `whole file` and one row per file metric with a table label below M1's line (see Definitions), in that order, and SHALL exit 0 whatever the metrics are, unless M5 criterion 2 requires 2. Each column but the last SHALL be left-aligned and padded to its widest cell, two spaces between columns, every row (the header too) indented by two spaces and without trailing spaces. A count SHALL read `-` under `worst` and `at` and its value under `whole file`. A sentence metric SHALL read its worst value under `worst`, `LINE:COL` of its worst sentence under `at` (`-` when it has none) and its whole-file value under `whole file` (`-` when the metric has none). Values SHALL read: scores, sentence length's whole-file average and MDD with two decimals; sentence length's worst value, tree depth, subordinate clauses and center-embedding as integers; a nominalization ratio with three decimals followed by its count, `0.077 (1 of 13 words)` (for the worst value, the worst sentence's nominalizations and words); an absent value as `absent (<reason>)`.
+- [ ] WHEN `--format json` is given and the run is not ended early by a usage error or by a model or ONNX Runtime that cannot be loaded (M5 criterion 2, M3b criterion 6), THE tool (`analyze` and `check` alike) SHALL print, after all files, one JSON document with `schema_version` 2 and `files`, one object per file that was read and reported, with `path`, `metrics` and `diagnostics`; a file that cannot be read, or has a sentence that cannot be parsed or located (M5 Implementation Details), SHALL have no object. In `metrics`, a count SHALL be a number, or `null` when absent, under its key; `nominalizations` SHALL be the whole file's count; a sentence metric SHALL be an object with `worst` (a number, or `null` when absent), `line` and `column` (its worst sentence's position, `null` when it has none) and, only for a metric with a whole-file value, `whole_file` (a number, or `null` when absent); a worst center-embedding read `none` in the table SHALL be `worst` 0 with `line` and `column` `null`. The worst sentence's nominalization count is shown in the table only. Each diagnostic SHALL have `code` (`CognitiveOverload`), `severity` (`warning`), `message` (`Sentence exceeds human working-memory capacity`), `line` and `column` (the sentence's first character, as in the text format), `end_line` and `end_column` (exclusive: the position just past the sentence's last character, which is never whitespace, so markup closing after that character lies outside; the text format's underline ends on the character before it) and `flags` (each with `name`, `message` and `help`, the flag's advice of M5 criterion 9).
+- [ ] THE `analyze` command SHALL print per file, in the `text` and `compact` formats, M1's summary line followed by a table with the header `metric`, `worst`, `at`, `whole file` and one row per file metric with a table label below M1's line (see Definitions), in that order, and SHALL exit 0 whatever the metrics are, unless M5 criterion 2 requires 2. Each column but the last SHALL be left-aligned and padded to its widest cell, two spaces between columns, every row (the header too) indented by two spaces and without trailing spaces. A count SHALL read `-` under `worst` and `at` and its value under `whole file`. A sentence metric SHALL read its worst value under `worst`, `LINE:COL` of its worst sentence under `at` (`-` when it has none) and its whole-file value under `whole file` (`-` when the metric has none). Values SHALL read: scores, sentence length's whole-file average and MDD with two decimals; sentence length's worst value, tree depth, subordinate clauses and center-embedding as integers; a nominalization ratio with three decimals followed by its count, `0.077 (1 of 13 words)` (for the worst value, the worst sentence's nominalizations and words; a worst ratio of 0 without a count, `0.000`); a worst center-embedding without a worst sentence as `none`; an absent value as `absent (<reason>)`.
 - [ ] WHEN `tests/fixtures/long.md` is analyzed without a model, THE `analyze` command SHALL print exactly:
 
   ```text
   tests/fixtures/long.md: 2 prose spans, 37 words
-    metric                    worst                  at    whole file
-    sentences                 -                      -     3
-    syllables                 -                      -     53
-    complex words             -                      -     2
-    Flesch Reading Ease       55.13                  3:20  73.13
-    Flesch-Kincaid Grade      13.02                  3:20  6.12
-    Gunning Fog               13.33                  3:20  7.10
-    sentence length           30                     3:20  12.33
-    mean dependency distance  absent (no parse)      -     absent (no parse)
-    tree depth                absent (no parse)      -     -
-    subordinate clauses       absent (no parse)      -     -
-    center-embedding          absent (no parse)      -     -
-    nominalization ratio      0.000 (0 of 30 words)  -     0.000 (0 of 37 words)
-    passive voice             -                      -     absent (no parse)
+    metric                    worst              at    whole file
+    sentences                 -                  -     3
+    syllables                 -                  -     53
+    complex words             -                  -     2
+    Flesch Reading Ease       55.13              3:20  73.13
+    Flesch-Kincaid Grade      13.02              3:20  6.12
+    Gunning Fog               13.33              3:20  7.10
+    sentence length           30                 3:20  12.33
+    mean dependency distance  absent (no parse)  -     absent (no parse)
+    tree depth                absent (no parse)  -     -
+    subordinate clauses       absent (no parse)  -     -
+    center-embedding          absent (no parse)  -     -
+    nominalization ratio      0.000              -     0.000 (0 of 37 words)
+    passive voice             -                  -     absent (no parse)
   ```
 
   and, on stderr, M3b criterion 5's notice.
-- [ ] WHEN the example of M3a is analyzed with the tested model (M3b), THE file's worst tree depth SHALL be 4, worst subordinate clauses 1 and worst center-embedding 8, each at `1:1`.
+- [ ] WHEN a file whose only line is the example sentence of M3a (`tests/fixtures/example.md`, added with M6) is analyzed with the tested model (M3b), THE file's worst tree depth SHALL be 4, worst subordinate clauses 1 and worst center-embedding 8, each at `1:1`.
 
 **Implementation Details:**
 
 - A fold over `FileAnalysis::sentences` into a per-metric `Worst { value, source_range }` with a total order per metric (FRE ascending, all others descending; a tie keeps the first): a semigroup, so the property test of criterion 2 states associativity and the tie rule.
 - `summary.rs` gains the four-column table; `json.rs` the `schema_version` 2 shape (`average_sentence_length` becomes `sentence_length.whole_file`; `tree_depth`, `subordinate_clauses` and `center_embedding` are new keys); `check`'s diagnostics are unchanged.
-- At fold-back: README's `schema_version 1` and `analyze` example, BACKLOG 11 (resolved), and the Provenance entry above.
+- The tests that state the two superseded M5 criteria are rewritten to M6 criteria 6 and 7, as the delta's change, not to make code pass (A2): `tests/cli.rs` (`schema_version` 1, the `metric`/`value` table rows), the `json.rs` and `summary.rs` unit tests of the old shapes.
+- At fold-back: README's `schema_version 1` and `analyze` example, BACKLOG 11 (resolved), the Provenance entry above, and the two references of *MODIFIED — references only*.
 
 ## Open questions for the user
 
 1. [NEEDS CLARIFICATION: the user said the highest complexity should be the document value "by default". Does that mean the aggregate should be selectable (e.g. `--aggregate worst|mean|p90`), or only that the worst case is the main value? Fallback: no flag; worst value and whole-file value both shown.]
 2. [NEEDS CLARIFICATION: `check` judges the document by its worst case already (exit code), but prints only a diagnostic per sentence. Should it also end each file with one line naming the worst value and position of each broken rule's metric, as the document's diagnosis (e.g. `long.md: worst sentence length 30 at 3:20 (max 25)`)? Fallback: no; `analyze` carries the document diagnosis, `check` stays as it is.]
 3. [NEEDS CLARIFICATION: percentiles: the 90th percentile adds little in short files (equal to the maximum up to 9 sentences) and a second finding in long ones (gates.md FKGL p90 19.3, worst 50.2). Report it as a further column? Fallback: no.]
+4. [NEEDS CLARIFICATION: the unit of the three readability scores: FRE, FKGL and Fog were built for passages of about 100 words; on one sentence they mostly measure its length (spec.md's worst FKGL 55.8 is a sentence of 142 words). Should their worst value be taken over sentences, paragraphs, or windows of about 100 words? Fallback: sentences, as above, the whole-file value beside it.]
+5. [NEEDS CLARIFICATION: "document" when several files are given (e.g. a docs tree): also report one worst value per metric over the whole run? Fallback: no, each file alone.]
 
 ## Out of scope
 

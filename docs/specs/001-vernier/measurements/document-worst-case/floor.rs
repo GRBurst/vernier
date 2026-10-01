@@ -15,9 +15,10 @@ fn term_strict(src: &str, s: &SentenceAnalysis) -> bool {
 fn median(mut v: Vec<f64>) -> f64 { v.sort_by(|a,b| a.total_cmp(b)); if v.is_empty() { f64::NAN } else { v[(v.len()-1)/2] } }
 
 fn main() {
-    let out = Command::new("git").args(["-C", "../..", "ls-files", "*.md"]).output().unwrap();
+    let root = std::env::var("VERNIER_CORPUS").unwrap_or_else(|_| "../..".into());
+    let out = Command::new("git").args(["-C", &root, "ls-files", "*.md"]).output().unwrap();
     let files: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect();
-    let docs: Vec<(String, String)> = files.iter().map(|f| (f.clone(), std::fs::read_to_string(format!("../../{f}")).unwrap())).collect();
+    let docs: Vec<(String, String)> = files.iter().map(|f| (f.clone(), std::fs::read_to_string(format!("{root}/{f}")).unwrap())).collect();
     let analyses: Vec<_> = docs.iter().map(|(f, s)| (f, s, analyze(s, SourceFormat::from_path(std::path::Path::new(f)), &TH))).collect();
     let total: usize = analyses.iter().map(|a| a.2.sentences.len()).sum();
     let unterm: usize = analyses.iter().map(|(_, s, a)| a.sentences.iter().filter(|x| !term_strict(s, x)).count()).sum();
