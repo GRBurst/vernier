@@ -1,7 +1,9 @@
 //! Worst values (delta 001 M6): the hardest-to-read candidate of a metric, the first on a tie.
 //! The fold is a monoid over `Option<Worst>`, `None` its identity, so a file's worst is the fold
 //! of its units and a run's worst the fold of its files' worsts.
+//! The 90th percentile (delta 001 M7) is the other aggregate a report can show.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
@@ -60,6 +62,67 @@ pub fn worst<T: PartialOrd, U>(
     candidates.into_iter().fold(None, |found, candidate| {
         worse(harder, found, Some(candidate))
     })
+}
+
+/// A total order on metric values: equal values sort together, a NaN never panics.
+pub trait Ranked: Copy + PartialOrd {
+    fn rank_cmp(&self, other: &Self) -> Ordering;
+}
+
+impl Ranked for f64 {
+    fn rank_cmp(&self, other: &Self) -> Ordering {
+        self.total_cmp(other)
+    }
+}
+
+impl Ranked for usize {
+    fn rank_cmp(&self, other: &Self) -> Ordering {
+        self.cmp(other)
+    }
+}
+
+/// The 90th percentile: the value at rank ⌈9n/10⌉ of the values sorted ascending (`Lower`,
+/// Flesch Reading Ease: ⌈n/10⌉, the same tail on the hard side), with the first candidate
+/// holding it; `None` without a candidate.
+pub fn p90<T: Ranked, U>(
+    harder: Harder,
+    candidates: impl IntoIterator<Item = Worst<T, U>>,
+) -> Option<Worst<T, U>> {
+    let all: Vec<Worst<T, U>> = candidates.into_iter().collect();
+    let mut values: Vec<T> = all.iter().map(|c| c.value).collect();
+    values.sort_by(T::rank_cmp);
+    let value = *values.get(p90_rank(harder, values.len()).checked_sub(1)?)?;
+    all.into_iter().find(|c| c.value.rank_cmp(&value).is_eq())
+}
+
+/// The 1-based rank of the 90th percentile among `n` values sorted ascending.
+fn p90_rank(harder: Harder, n: usize) -> usize {
+    match harder {
+        Harder::Higher => (9 * n).div_ceil(10),
+        Harder::Lower => n.div_ceil(10),
+    }
+}
+
+/// Which value of a metric's candidates a report shows (delta 001 M7): its worst (the default)
+/// or its 90th percentile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aggregate {
+    Worst,
+    P90,
+}
+
+impl Aggregate {
+    /// This aggregate of `candidates`; `None` without a candidate.
+    pub fn of<T: Ranked, U>(
+        self,
+        harder: Harder,
+        candidates: impl IntoIterator<Item = Worst<T, U>>,
+    ) -> Option<Worst<T, U>> {
+        match self {
+            Self::Worst => worst(harder, candidates),
+            Self::P90 => p90(harder, candidates),
+        }
+    }
 }
 
 /// A metric's worst value in one file: absent with its reason, no candidate (center-embedding's
@@ -377,6 +440,178 @@ mod tests {
         fn a_tie_keeps_the_first(h in harder(), count in 0usize..4, ratio in prop::sample::select(ratios())) {
             tie_law(h, count, (1, 2))?;
             tie_law(h, ratio, (1, 2))?;
+        }
+    }
+
+    mod p90_of_candidates {
+        use super::{Candidate, harder, harder_than, ratios};
+        use crate::worst::{Aggregate, Harder, Ranked, Worst, p90, worst};
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+        use std::fmt::Debug;
+
+        fn indexed<T>(values: Vec<T>) -> Vec<Candidate<T>> {
+            values
+                .into_iter()
+                .enumerate()
+                .map(|(unit, value)| Worst { value, unit })
+                .collect()
+        }
+
+        /// Candidate lists of 0 to 40 values drawn from `values`, 11 or more in about 3 of 4
+        /// lists; units are their indices.
+        fn long_lists<T: Debug + Clone + 'static>(
+            values: impl Strategy<Value = T> + Clone + 'static,
+        ) -> impl Strategy<Value = Vec<Candidate<T>>> {
+            prop_oneof![
+                1 => prop::collection::vec(values.clone(), 0..=10),
+                3 => prop::collection::vec(values, 11..=40),
+            ]
+            .prop_map(indexed)
+        }
+
+        /// Counts from a small set (ties) or a wide range (mostly distinct).
+        fn long_counts() -> impl Strategy<Value = Vec<Candidate<usize>>> {
+            prop_oneof![long_lists(0usize..4), long_lists(0usize..1000)]
+        }
+
+        /// Scores from a small set (ties) or a wide range (mostly distinct).
+        fn long_scores() -> impl Strategy<Value = Vec<Candidate<f64>>> {
+            prop_oneof![
+                long_lists(prop::sample::select(ratios())),
+                long_lists(-50.0f64..120.0)
+            ]
+        }
+
+        /// The p90's rank among `n` values sorted ascending, stated by counting: the smallest
+        /// `r` with `10·r ≥ 9·n` (`Higher`) or `10·r ≥ n` (`Lower`).
+        fn rank(h: Harder, n: usize) -> usize {
+            let share = match h {
+                Harder::Higher => 9 * n,
+                Harder::Lower => n,
+            };
+            (0..=n).find(|r| 10 * r >= share).unwrap_or(n)
+        }
+
+        /// P1–P5 for one candidate list.
+        fn p90_laws<T: Ranked + Debug>(h: Harder, c: &[Candidate<T>]) -> Result<(), TestCaseError> {
+            let got = p90(h, c.iter().copied());
+            prop_assert_eq!(got.is_none(), c.is_empty(), "P1: {:?}", got);
+            let Some(found) = got else {
+                return Ok(());
+            };
+            let v = found.value;
+            let first = c.iter().find(|x| x.value.rank_cmp(&v).is_eq());
+            prop_assert_eq!(first, Some(&found), "P2: {:?}", c);
+            let r = rank(h, c.len());
+            let at_most = c.iter().filter(|x| x.value <= v).count();
+            let below = c.iter().filter(|x| x.value < v).count();
+            prop_assert!(
+                at_most >= r && below < r,
+                "P3: {:?} at rank {} of {:?}",
+                v,
+                r,
+                c
+            );
+            if let Some(w) = worst(h, c.iter().copied()) {
+                prop_assert!(!harder_than(h, &v, &w.value), "P4: {:?} beyond {:?}", v, w);
+                let small = match h {
+                    Harder::Higher => c.len() <= 9,
+                    Harder::Lower => c.len() <= 10,
+                };
+                if small {
+                    prop_assert_eq!(found, w, "P5");
+                }
+            }
+            Ok(())
+        }
+
+        /// P6 for one candidate list.
+        fn dispatch_law<T: Ranked + Debug>(
+            h: Harder,
+            c: &[Candidate<T>],
+        ) -> Result<(), TestCaseError> {
+            prop_assert_eq!(
+                Aggregate::Worst.of(h, c.iter().copied()),
+                worst(h, c.iter().copied())
+            );
+            prop_assert_eq!(
+                Aggregate::P90.of(h, c.iter().copied()),
+                p90(h, c.iter().copied())
+            );
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a list of up to 40 candidates and a direction
+            /// When its 90th percentile is taken
+            /// Then it exists exactly with a candidate (P1), is the first candidate with its value
+            /// (P2), sits at rank ⌈9n/10⌉ (FRE ⌈n/10⌉) of the sorted values (P3), is no harder
+            /// than the worst (P4), and is the worst for at most 9 (FRE 10) candidates (P5)
+            #[test]
+            fn the_p90_is_the_first_candidate_at_its_rank(
+                h in harder(),
+                counts in long_counts(),
+                scores in long_scores(),
+            ) {
+                p90_laws(h, &counts)?;
+                p90_laws(h, &scores)?;
+            }
+
+            /// Given a list of candidates and a direction
+            /// When each aggregate is taken
+            /// Then `Worst` is the worst and `P90` the 90th percentile (P6)
+            #[test]
+            fn an_aggregate_is_its_value_of_the_candidates(
+                h in harder(),
+                counts in long_counts(),
+                scores in long_scores(),
+            ) {
+                dispatch_law(h, &counts)?;
+                dispatch_law(h, &scores)?;
+            }
+        }
+
+        /// Given passages.md's sentence lengths, the values 0 to 10, and small lists
+        /// When their 90th percentile is taken
+        /// Then passages.md's is 11 at sentence 3 (its worst is 30 at 12); 0..=10 gives 9 for
+        /// `Higher` (rank 10) and 1 for `Lower` (rank 2); `Lower [3.0, 1.0]` gives 1.0; a tie
+        /// gives the first; no candidate gives none; `Aggregate::P90` gives passages.md's 11 (W1)
+        #[test]
+        fn witnesses_of_the_p90() {
+            let lengths = indexed(vec![6usize, 5, 9, 11, 6, 8, 8, 6, 9, 6, 6, 6, 30, 4, 7]);
+            let found = |h, c: &[Candidate<usize>]| p90(h, c.iter().copied());
+            assert_eq!(
+                found(Harder::Higher, &lengths),
+                Some(Worst { value: 11, unit: 3 })
+            );
+            assert_eq!(
+                Aggregate::P90.of(Harder::Higher, lengths.iter().copied()),
+                Some(Worst { value: 11, unit: 3 })
+            );
+            assert_eq!(
+                worst(Harder::Higher, lengths.iter().copied()),
+                Some(Worst {
+                    value: 30,
+                    unit: 12
+                })
+            );
+            let eleven = indexed((0usize..=10).collect());
+            assert_eq!(found(Harder::Higher, &eleven).map(|w| w.value), Some(9));
+            assert_eq!(found(Harder::Lower, &eleven).map(|w| w.value), Some(1));
+            let two = indexed(vec![3.0, 1.0]);
+            assert_eq!(
+                p90(Harder::Lower, two.iter().copied()),
+                Some(Worst {
+                    value: 1.0,
+                    unit: 1
+                })
+            );
+            assert_eq!(
+                found(Harder::Higher, &indexed(vec![1, 1])),
+                Some(Worst { value: 1, unit: 0 })
+            );
+            assert_eq!(found(Harder::Higher, &[]), None);
         }
     }
 
