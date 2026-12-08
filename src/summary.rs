@@ -150,6 +150,145 @@ fn locate<T>(
     })
 }
 
+/// The labels of `analyze`'s table rows, in order (Definitions, *File metrics*).
+pub const LABELS: [&str; 13] = [
+    "sentences",
+    "syllables",
+    "complex words",
+    "Flesch Reading Ease",
+    "Flesch-Kincaid Grade",
+    "Gunning Fog",
+    "sentence length",
+    "mean dependency distance",
+    "tree depth",
+    "subordinate clauses",
+    "center-embedding",
+    "nominalization ratio",
+    "passive voice",
+];
+
+/// The table's cells, one row per label of `LABELS`: the label, the worst value, its unit's
+/// position and the whole-file value.
+pub fn rows(summary: &FileSummary) -> [[String; 4]; 13] {
+    let cells = row_cells(summary);
+    std::array::from_fn(|i| {
+        let [worst, at, whole] = cells[i].clone();
+        [LABELS[i].to_owned(), worst, at, whole]
+    })
+}
+
+/// The `worst`, `at` and `whole file` cells of each row, in the order of `LABELS`.
+fn row_cells(summary: &FileSummary) -> [[String; 3]; 13] {
+    let (p, s, c) = (
+        &summary.worst_passages,
+        &summary.worst_sentences,
+        summary.counts,
+    );
+    let score = |pick: fn(&Readability) -> f64| {
+        summary
+            .readability
+            .as_ref()
+            .map_or_else(|| absent(Absence::NoSentences), |r| two_decimals(&pick(r)))
+    };
+    let mdd = summary
+        .mean_dependency_distance
+        .map_or_else(absent, |m| two_decimals(&m));
+    [
+        count_cells(c.sentences.to_string()),
+        count_cells(c.syllables.to_string()),
+        count_cells(c.complex_words.to_string()),
+        metric_cells(
+            &p.flesch_reading_ease,
+            two_decimals,
+            score(|r| r.flesch_reading_ease),
+        ),
+        metric_cells(
+            &p.flesch_kincaid_grade,
+            two_decimals,
+            score(|r| r.flesch_kincaid_grade),
+        ),
+        metric_cells(&p.gunning_fog, two_decimals, score(|r| r.gunning_fog)),
+        metric_cells(
+            &s.sentence_length,
+            integer,
+            score(|r| r.average_sentence_length),
+        ),
+        metric_cells(&s.mean_dependency_distance, two_decimals, mdd),
+        metric_cells(&s.tree_depth, integer, NOTHING.to_owned()),
+        metric_cells(&s.subordinate_clauses, integer, NOTHING.to_owned()),
+        metric_cells(&s.center_embedding, integer, NOTHING.to_owned()),
+        ratio_cells(&p.nominalization_ratio, summary.nominalizations),
+        count_cells(passive_voice_cell(summary)),
+    ]
+}
+
+/// The cell with nothing to show: a count's worst value and position, a worst value without a
+/// position, a metric without a whole-file value.
+const NOTHING: &str = "-";
+
+fn two_decimals(value: &f64) -> String {
+    format!("{value:.2}")
+}
+
+fn integer(value: &usize) -> String {
+    value.to_string()
+}
+
+fn absent(absence: Absence) -> String {
+    format!("absent ({absence})")
+}
+
+fn count_cells(whole: String) -> [String; 3] {
+    [NOTHING.to_owned(), NOTHING.to_owned(), whole]
+}
+
+/// A metric's worst value written by `format` (`none` without a candidate, `absent (…)`), its
+/// unit's `LINE:COL` (`-` without one), and `whole`.
+fn metric_cells<T>(
+    worst: &MetricWorst<T, Span>,
+    format: fn(&T) -> String,
+    whole: String,
+) -> [String; 3] {
+    let (value, at) = match worst {
+        MetricWorst::Absent(absence) => (absent(*absence), None),
+        MetricWorst::NoCandidate => ("none".to_owned(), None),
+        MetricWorst::Found { value, at } => (format(value), *at),
+    };
+    let at = at.map_or_else(
+        || NOTHING.to_owned(),
+        |span| format!("{}:{}", span.start.line(), span.start.column()),
+    );
+    [value, at, whole]
+}
+
+/// The ratio's cells: a worst ratio that names no passage reads `0.000`, without a count.
+fn ratio_cells(
+    worst: &MetricWorst<NominalizationCount, Span>,
+    whole: NominalizationCount,
+) -> [String; 3] {
+    let whole = render_nominalizations(whole);
+    match worst {
+        MetricWorst::Found { at: None, .. } => ["0.000".to_owned(), NOTHING.to_owned(), whole],
+        MetricWorst::Found { at: Some(_), .. }
+        | MetricWorst::Absent(_)
+        | MetricWorst::NoCandidate => metric_cells(worst, |n| render_nominalizations(*n), whole),
+    }
+}
+
+/// Passive voice's whole-file value: its count, with the parsed sentences holding one among all
+/// parsed sentences.
+fn passive_voice_cell(summary: &FileSummary) -> String {
+    summary.passive_voice.map_or_else(
+        || absent(Absence::NoParse),
+        |v| {
+            format!(
+                "{} (in {} of {} sentences)",
+                v.passives, v.sentences_with_passive, summary.parsed_sentences
+            )
+        },
+    )
+}
+
 /// The summary of one file: M1's line (`notes.md: 3 prose spans, 42 words`), then a table with a
 /// `metric`/`value` header and one row per metric, in the order of `METRICS`, where an absent
 /// metric reads `absent (…)`.
@@ -947,6 +1086,275 @@ mod tests {
             assert_eq!(at(&w.nominalization_ratio), None);
             let length = at(&summary.worst_sentences.sentence_length);
             assert_eq!(length.map(|s| line_column(s.start)), Some((3, 20)));
+        }
+    }
+
+    mod cells {
+        use super::{THRESHOLDS, unparsed};
+        use crate::analysis::{analyze, analyze_parsed};
+        use crate::dependency::Parser;
+        use crate::nominalization::NominalizationCount;
+        use crate::prose::SourceFormat;
+        use crate::readability::Readability;
+        use crate::summary::{FileSummary, Span, rows, summarize};
+        use crate::testing::{
+            EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT,
+            ProjectedRoots, any_file_summary, markdown_document, tokens_from_conllu,
+        };
+        use crate::worst::MetricWorst;
+        use proptest::prelude::*;
+
+        type Rows = [[String; 4]; 13];
+
+        fn position(at: Option<Span>) -> String {
+            at.map_or_else(
+                || "-".to_owned(),
+                |span| format!("{}:{}", span.start.line(), span.start.column()),
+            )
+        }
+
+        /// The `worst` and `at` cells of a worst value, a found value written by `format`.
+        fn worst_cells<T>(
+            worst: &MetricWorst<T, Span>,
+            format: impl Fn(&T, Option<Span>) -> String,
+        ) -> [String; 2] {
+            match worst {
+                MetricWorst::Absent(reason) => [format!("absent ({reason})"), "-".to_owned()],
+                MetricWorst::NoCandidate => ["none".to_owned(), "-".to_owned()],
+                MetricWorst::Found { value, at } => [format(value, *at), position(*at)],
+            }
+        }
+
+        fn row(label: &str, [worst, at]: [String; 2], whole: String) -> [String; 4] {
+            [label.to_owned(), worst, at, whole]
+        }
+
+        fn count_row(label: &str, whole: String) -> [String; 4] {
+            [label.to_owned(), "-".to_owned(), "-".to_owned(), whole]
+        }
+
+        /// A ratio to three decimals with its count, or why it is absent.
+        fn counted(n: NominalizationCount) -> String {
+            n.ratio().map_or_else(
+                || "absent (no words)".to_owned(),
+                |r| format!("{r:.3} ({} of {} words)", n.nominalizations, n.words),
+            )
+        }
+
+        /// Each row as the delta states it: the labels of *File metrics* in order, a count's
+        /// `-`, `-` and value, a metric's worst value in its kind's format (`none`, `absent
+        /// (…)`), its `LINE:COL` or `-`, and its whole-file value or `-`.
+        fn expected(s: &FileSummary) -> Vec<[String; 4]> {
+            let (p, w, c) = (&s.worst_passages, &s.worst_sentences, s.counts);
+            let two = |v: &f64, _: Option<Span>| format!("{v:.2}");
+            let int = |v: &usize, _: Option<Span>| v.to_string();
+            let ratio = |n: &NominalizationCount, at: Option<Span>| {
+                at.map_or_else(|| "0.000".to_owned(), |_| counted(*n))
+            };
+            let score = |pick: fn(&Readability) -> f64| {
+                s.readability.map_or_else(
+                    || "absent (no sentences)".to_owned(),
+                    |r| format!("{:.2}", pick(&r)),
+                )
+            };
+            let mdd = s
+                .mean_dependency_distance
+                .map_or_else(|a| format!("absent ({a})"), |m| format!("{m:.2}"));
+            let passive = s.passive_voice.map_or_else(
+                || "absent (no parse)".to_owned(),
+                |v| {
+                    let (p, k, m) = (v.passives, v.sentences_with_passive, s.parsed_sentences);
+                    format!("{p} (in {k} of {m} sentences)")
+                },
+            );
+            vec![
+                count_row("sentences", c.sentences.to_string()),
+                count_row("syllables", c.syllables.to_string()),
+                count_row("complex words", c.complex_words.to_string()),
+                row(
+                    "Flesch Reading Ease",
+                    worst_cells(&p.flesch_reading_ease, two),
+                    score(|r| r.flesch_reading_ease),
+                ),
+                row(
+                    "Flesch-Kincaid Grade",
+                    worst_cells(&p.flesch_kincaid_grade, two),
+                    score(|r| r.flesch_kincaid_grade),
+                ),
+                row(
+                    "Gunning Fog",
+                    worst_cells(&p.gunning_fog, two),
+                    score(|r| r.gunning_fog),
+                ),
+                row(
+                    "sentence length",
+                    worst_cells(&w.sentence_length, int),
+                    score(|r| r.average_sentence_length),
+                ),
+                row(
+                    "mean dependency distance",
+                    worst_cells(&w.mean_dependency_distance, two),
+                    mdd,
+                ),
+                row(
+                    "tree depth",
+                    worst_cells(&w.tree_depth, int),
+                    "-".to_owned(),
+                ),
+                row(
+                    "subordinate clauses",
+                    worst_cells(&w.subordinate_clauses, int),
+                    "-".to_owned(),
+                ),
+                row(
+                    "center-embedding",
+                    worst_cells(&w.center_embedding, int),
+                    "-".to_owned(),
+                ),
+                row(
+                    "nominalization ratio",
+                    worst_cells(&p.nominalization_ratio, ratio),
+                    counted(s.nominalizations),
+                ),
+                count_row("passive voice", passive),
+            ]
+        }
+
+        proptest! {
+            /// Given any summary (every worst variant, located or not; whole-file values present
+            /// or absent)
+            /// When its table cells are made
+            /// Then there are 13 rows labelled as *File metrics*, in order, each cell in its
+            /// kind's format (P20)
+            #[test]
+            fn every_cell_reads_in_its_kinds_format(s in any_file_summary()) {
+                prop_assert_eq!(rows(&s).to_vec(), expected(&s));
+            }
+
+            /// Given a Markdown document summarized from its analysis
+            /// When its table cells are made
+            /// Then each cell reads in its kind's format (P20)
+            #[test]
+            fn a_documents_cells_read_in_their_kinds_format(d in markdown_document()) {
+                let file = analyze(&d, SourceFormat::Markdown, &THRESHOLDS);
+                let s = summarize(&d, SourceFormat::Markdown, &file).unwrap();
+                prop_assert_eq!(rows(&s).to_vec(), expected(&s));
+            }
+        }
+
+        /// The cells after the label of the row labelled `label`.
+        fn cells<'a>(rows: &'a Rows, label: &str) -> Option<[&'a str; 3]> {
+            let row = rows.iter().find(|r| r[0] == label)?;
+            Some([row[1].as_str(), row[2].as_str(), row[3].as_str()])
+        }
+
+        // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+        #[allow(clippy::unwrap_used)]
+        fn parsed_rows<P: Parser>(source: &str, parser: &mut P) -> Rows {
+            let format = SourceFormat::Markdown;
+            let file = analyze_parsed(source, format, &THRESHOLDS, parser).unwrap();
+            rows(&summarize(source, format, &file).unwrap())
+        }
+
+        /// Given a whole-file nominalization count of 1 in 16 words (0.0625 exactly)
+        /// When its cells are made
+        /// Then the ratio reads `0.062 (1 of 16 words)`: half to even on the f64 (W6)
+        #[test]
+        fn a_ratio_rounds_half_to_even() {
+            let summary = FileSummary {
+                nominalizations: NominalizationCount {
+                    nominalizations: 1,
+                    words: 16,
+                },
+                ..unparsed("")
+            };
+            assert_eq!(
+                cells(&rows(&summary), "nominalization ratio").map(|c| c[2]),
+                Some("0.062 (1 of 16 words)")
+            );
+        }
+
+        /// Given `long.md` without a model
+        /// When its cells are made
+        /// Then they are criterion 9's table, cell by cell (W6)
+        #[test]
+        fn the_long_fixtures_cells_are_criterion_9s() {
+            let rows = rows(&unparsed(include_str!("../tests/fixtures/long.md")));
+            let no_parse = "absent (no parse)";
+            let expected: [(&str, [&str; 3]); 13] = [
+                ("sentences", ["-", "-", "3"]),
+                ("syllables", ["-", "-", "53"]),
+                ("complex words", ["-", "-", "2"]),
+                ("Flesch Reading Ease", ["73.13", "3:1", "73.13"]),
+                ("Flesch-Kincaid Grade", ["6.12", "3:1", "6.12"]),
+                ("Gunning Fog", ["7.10", "3:1", "7.10"]),
+                ("sentence length", ["30", "3:20", "12.33"]),
+                ("mean dependency distance", [no_parse, "-", no_parse]),
+                ("tree depth", [no_parse, "-", "-"]),
+                ("subordinate clauses", [no_parse, "-", "-"]),
+                ("center-embedding", [no_parse, "-", "-"]),
+                (
+                    "nominalization ratio",
+                    ["0.000", "-", "0.000 (0 of 37 words)"],
+                ),
+                ("passive voice", ["-", "-", no_parse]),
+            ];
+            for (label, want) in expected {
+                assert_eq!(cells(&rows, label), Some(want), "{label}");
+            }
+        }
+
+        /// Given `PASSIVE_TEXT` parsed from `PASSIVE_CONLLU`
+        /// When its cells are made
+        /// Then passive voice reads `2 (in 1 of 1 sentences)` (W6)
+        #[test]
+        fn passive_voice_reads_its_sentences() {
+            let mut parser = FixtureParser(vec![(
+                PASSIVE_TEXT.to_owned(),
+                tokens_from_conllu(PASSIVE_CONLLU),
+            )]);
+            let rows = parsed_rows(PASSIVE_TEXT, &mut parser);
+            assert_eq!(
+                cells(&rows, "passive voice"),
+                Some(["-", "-", "2 (in 1 of 1 sentences)"])
+            );
+        }
+
+        /// Given `Go.` and `Stop!`, parsed as projected roots
+        /// When their cells are made
+        /// Then tree depth reads 0 at 1:1, subordinate clauses 0 at `-`, center-embedding
+        /// `none`, and MDD `absent (no content dependency)` in both columns (W6)
+        #[test]
+        fn a_file_without_dependencies_reads_its_zeros() {
+            let rows = parsed_rows("Go.\n\nStop!\n", &mut ProjectedRoots);
+            let none = "absent (no content dependency)";
+            assert_eq!(cells(&rows, "tree depth"), Some(["0", "1:1", "-"]));
+            assert_eq!(cells(&rows, "subordinate clauses"), Some(["0", "-", "-"]));
+            assert_eq!(cells(&rows, "center-embedding"), Some(["none", "-", "-"]));
+            assert_eq!(
+                cells(&rows, "mean dependency distance"),
+                Some([none, "-", none])
+            );
+        }
+
+        /// Given `EXAMPLE_TEXT` parsed from `EXAMPLE_CONLLU`
+        /// When its cells are made
+        /// Then MDD reads 2.67 (32/12) at 1:1 in both columns, tree depth 4, subordinate
+        /// clauses 1 and center-embedding 8, each at 1:1 (W6)
+        #[test]
+        fn the_example_sentences_syntax_cells() {
+            let mut parser = FixtureParser(vec![(
+                EXAMPLE_TEXT.to_owned(),
+                tokens_from_conllu(EXAMPLE_CONLLU),
+            )]);
+            let rows = parsed_rows(EXAMPLE_TEXT, &mut parser);
+            assert_eq!(
+                cells(&rows, "mean dependency distance"),
+                Some(["2.67", "1:1", "2.67"])
+            );
+            assert_eq!(cells(&rows, "tree depth"), Some(["4", "1:1", "-"]));
+            assert_eq!(cells(&rows, "subordinate clauses"), Some(["1", "1:1", "-"]));
+            assert_eq!(cells(&rows, "center-embedding"), Some(["8", "1:1", "-"]));
         }
     }
 }

@@ -6,12 +6,15 @@ use std::ops::Range;
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use crate::analysis::{FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax};
+use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax};
 use crate::dependency::{Parse, Parser, Token};
 use crate::nominalization::NominalizationCount;
 use crate::passive::Passive;
-use crate::readability::{SurfaceCounts, readability};
+use crate::position::LineIndex;
+use crate::readability::{Readability, SurfaceCounts, readability};
+use crate::summary::{FileSummary, PassiveVoice, Span};
 use crate::syntax::{CenterEmbedding, DependencyDistance, SyntacticMetrics};
+use crate::worst::{MetricWorst, PassageWorsts, SentenceWorsts};
 
 /// The tokens of a CoNLL-U sentence: every line starting with a digit, except multiword ranges
 /// (`7-8`) and empty nodes (`8.1`), columns ID FORM LEMMA
@@ -530,4 +533,160 @@ fn parsed_syntax(knobs: Knobs, draw: &SyntaxDraw, start: usize) -> SentenceSynta
             })
             .collect(),
     }
+}
+
+fn any_absence() -> impl Strategy<Value = Absence> {
+    prop::sample::select(vec![
+        Absence::NoParse,
+        Absence::TooLongForTheModel,
+        Absence::NoContentDependency,
+        Absence::NoSentences,
+        Absence::NoWords,
+    ])
+}
+
+/// A span between two character boundaries of a generated source (multi-byte characters and
+/// line feeds included), its positions taken through `LineIndex`.
+fn any_span() -> impl Strategy<Value = Span> {
+    let source = prop::collection::vec(
+        prop::sample::select(vec!["a", "é", "漢", " ", "\n"]),
+        0..=40,
+    )
+    .prop_map(|chars| chars.concat());
+    (source, any::<Index>(), any::<Index>()).prop_filter_map(
+        "positions of the source",
+        |(source, a, b)| {
+            let bounds: Vec<usize> = source
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(source.len()))
+                .collect();
+            let (x, y) = (a.index(bounds.len()), b.index(bounds.len()));
+            let index = LineIndex::new(&source);
+            Some(Span {
+                start: index.position(bounds[x.min(y)]).ok()?,
+                end: index.position(bounds[x.max(y)]).ok()?,
+            })
+        },
+    )
+}
+
+/// A worst value of every variant: absent with any reason, no candidate, or found with a value
+/// from `value`, located or not.
+fn any_worst<T: Clone + std::fmt::Debug + 'static>(
+    value: impl Strategy<Value = T> + 'static,
+) -> impl Strategy<Value = MetricWorst<T, Span>> {
+    prop_oneof![
+        1 => any_absence().prop_map(MetricWorst::Absent),
+        1 => Just(MetricWorst::NoCandidate),
+        3 => (value, prop::option::of(any_span())).prop_map(|(value, at)| MetricWorst::Found { value, at }),
+    ]
+}
+
+fn any_passage_worsts() -> impl Strategy<Value = PassageWorsts<Span>> {
+    let ratio = (1usize..=200, 0usize..=200).prop_map(|(words, n)| NominalizationCount {
+        nominalizations: n.min(words),
+        words,
+    });
+    (
+        any_worst(-50.0..10.0f64),
+        any_worst(10.0..40.0f64),
+        any_worst(40.0..70.0f64),
+        any_worst(ratio),
+    )
+        .prop_map(|(fre, fkgl, fog, ratio)| PassageWorsts {
+            flesch_reading_ease: fre,
+            flesch_kincaid_grade: fkgl,
+            gunning_fog: fog,
+            nominalization_ratio: ratio,
+        })
+}
+
+fn any_sentence_worsts() -> impl Strategy<Value = SentenceWorsts<Span>> {
+    (
+        any_worst(1usize..=99),
+        any_worst(0.0..10.0f64),
+        any_worst(100usize..=199),
+        any_worst(prop_oneof![Just(0usize), 200usize..=299]),
+        any_worst(prop_oneof![Just(0usize), 300usize..=399]),
+    )
+        .prop_map(|(length, mdd, depth, clauses, embedding)| SentenceWorsts {
+            sentence_length: length,
+            mean_dependency_distance: mdd,
+            tree_depth: depth,
+            subordinate_clauses: clauses,
+            center_embedding: embedding,
+        })
+}
+
+fn any_readability() -> impl Strategy<Value = Readability> {
+    (-50.0..120.0f64, 0.0..30.0f64, 0.0..30.0f64, 1.0..60.0f64).prop_map(
+        |(flesch_reading_ease, flesch_kincaid_grade, gunning_fog, average_sentence_length)| {
+            Readability {
+                flesch_reading_ease,
+                flesch_kincaid_grade,
+                gunning_fog,
+                average_sentence_length,
+            }
+        },
+    )
+}
+
+/// Two different passive counts: the constructions exceed the sentences holding one.
+fn any_passive_voice() -> impl Strategy<Value = PassiveVoice> {
+    (0usize..=30, 1usize..=10).prop_map(|(sentences_with_passive, more)| PassiveVoice {
+        passives: sentences_with_passive + more,
+        sentences_with_passive,
+    })
+}
+
+/// A summary with independent random fields: counts, scores (or none), nominalizations, the
+/// mean dependency distance (or each absence), passive voice (or none) and parsed sentences, and
+/// every worst value from all its variants, each metric's found values from its own range so
+/// that two metrics' cells never coincide by accident.
+pub(crate) fn any_file_summary() -> impl Strategy<Value = FileSummary> {
+    let counts = (0usize..=500, 0usize..=40, 0usize..=900, 0usize..=100).prop_map(
+        |(words, sentences, syllables, complex_words)| SurfaceCounts {
+            words,
+            sentences,
+            syllables,
+            complex_words,
+        },
+    );
+    let nominalizations = (0usize..=500, 0usize..=60).prop_map(|(words, n)| NominalizationCount {
+        nominalizations: n.min(words),
+        words,
+    });
+    let mdd = prop_oneof![(0.0..10.0f64).prop_map(Ok), any_absence().prop_map(Err)];
+    let surface = (
+        0usize..=20,
+        0usize..=500,
+        counts,
+        prop::option::of(any_readability()),
+    );
+    let parse = (
+        nominalizations,
+        mdd,
+        prop::option::of(any_passive_voice()),
+        0usize..=50,
+    );
+    (surface, parse, any_passage_worsts(), any_sentence_worsts()).prop_map(
+        |(
+            (spans, words, counts, readability),
+            (nominalizations, mean_dependency_distance, passive_voice, parsed_sentences),
+            worst_passages,
+            worst_sentences,
+        )| FileSummary {
+            spans,
+            words,
+            counts,
+            readability,
+            nominalizations,
+            mean_dependency_distance,
+            passive_voice,
+            parsed_sentences,
+            worst_passages,
+            worst_sentences,
+        },
+    )
 }
