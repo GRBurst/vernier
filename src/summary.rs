@@ -1,6 +1,7 @@
 //! The per-file summary `vernier analyze` prints: prose spans and words (M1), then a table of the
-//! file's metrics (M5): surface counts and scores (M2), mean dependency distance (M3), the
-//! nominalization ratio and passive voice (M4).
+//! file's metrics (M6), each with its worst value, that value's position and its whole-file value:
+//! surface counts and scores (M2), the syntactic metrics (M3), the nominalization ratio and
+//! passive voice (M4).
 
 use std::ops::Range;
 use std::path::Path;
@@ -61,20 +62,6 @@ pub fn passive_voice(file: &FileAnalysis) -> (Option<PassiveVoice>, usize) {
     });
     (voice, parsed.len())
 }
-
-/// The rows of `analyze`'s table, in order.
-pub const METRICS: [&str; 10] = [
-    "sentences",
-    "syllables",
-    "complex words",
-    "Flesch Reading Ease",
-    "Flesch-Kincaid Grade",
-    "Gunning Fog",
-    "average sentence length",
-    "mean dependency distance",
-    "nominalization ratio",
-    "passive voice",
-];
 
 /// Counts the prose spans of `source` and the words of its block prose (so inline markup inside a
 /// word splits no word), and takes the counts, scores, nominalizations, mean dependency distance
@@ -150,8 +137,11 @@ fn locate<T>(
     })
 }
 
+/// The header of `analyze`'s table.
+pub const HEADER: [&str; 4] = ["metric", "worst", "at", "whole file"];
+
 /// The labels of `analyze`'s table rows, in order (Definitions, *File metrics*).
-pub const LABELS: [&str; 13] = [
+pub const METRICS: [&str; 13] = [
     "sentences",
     "syllables",
     "complex words",
@@ -167,17 +157,17 @@ pub const LABELS: [&str; 13] = [
     "passive voice",
 ];
 
-/// The table's cells, one row per label of `LABELS`: the label, the worst value, its unit's
+/// The table's cells, one row per label of `METRICS`: the label, the worst value, its unit's
 /// position and the whole-file value.
 pub fn rows(summary: &FileSummary) -> [[String; 4]; 13] {
     let cells = row_cells(summary);
     std::array::from_fn(|i| {
         let [worst, at, whole] = cells[i].clone();
-        [LABELS[i].to_owned(), worst, at, whole]
+        [METRICS[i].to_owned(), worst, at, whole]
     })
 }
 
-/// The `worst`, `at` and `whole file` cells of each row, in the order of `LABELS`.
+/// The `worst`, `at` and `whole file` cells of each row, in the order of `METRICS`.
 fn row_cells(summary: &FileSummary) -> [[String; 3]; 13] {
     let (p, s, c) = (
         &summary.worst_passages,
@@ -289,9 +279,25 @@ fn passive_voice_cell(summary: &FileSummary) -> String {
     )
 }
 
-/// The summary of one file: M1's line (`notes.md: 3 prose spans, 42 words`), then a table with a
-/// `metric`/`value` header and one row per metric, in the order of `METRICS`, where an absent
-/// metric reads `absent (…)`.
+/// The lines of a table of `rows` (the header first): every column but the last padded to its
+/// widest cell, two spaces between columns, each line indented by two spaces.
+pub fn layout(rows: &[[String; 4]]) -> Vec<String> {
+    let width = |k: usize| {
+        rows.iter()
+            .map(|row| row[k].chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let (first, second, third) = (width(0), width(1), width(2));
+    rows.iter()
+        .map(|[metric, worst, at, whole]| {
+            format!("  {metric:<first$}  {worst:<second$}  {at:<third$}  {whole}")
+        })
+        .collect()
+}
+
+/// The summary of one file: M1's line (`notes.md: 3 prose spans, 42 words`), then the table of
+/// its metrics: the header `HEADER` and one row per label of `METRICS`, in order.
 pub fn render(path: &Path, summary: &FileSummary) -> String {
     let head = format!(
         "{}: {} prose spans, {} words",
@@ -299,60 +305,13 @@ pub fn render(path: &Path, summary: &FileSummary) -> String {
         summary.spans,
         summary.words
     );
-    let header = table_row("metric", "value");
-    let rows = METRICS
-        .iter()
-        .zip(values(summary))
-        .map(|(name, value)| table_row(name, &value));
+    let table: Vec<[String; 4]> = std::iter::once(HEADER.map(str::to_owned))
+        .chain(rows(summary))
+        .collect();
     std::iter::once(head)
-        .chain(std::iter::once(header))
-        .chain(rows)
+        .chain(layout(&table))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// The width of the table's name column: the longest metric name.
-const NAME_WIDTH: usize = "mean dependency distance".len();
-
-fn table_row(name: &str, value: &str) -> String {
-    format!("  {name:<NAME_WIDTH$}  {value}")
-}
-
-/// Each metric's value, in the order of `METRICS`.
-fn values(summary: &FileSummary) -> [String; METRICS.len()] {
-    let c = summary.counts;
-    let score = |pick: fn(&Readability) -> f64| {
-        summary.readability.as_ref().map_or_else(
-            || "absent (no sentences)".to_owned(),
-            |r| format!("{:.2}", pick(r)),
-        )
-    };
-    [
-        c.sentences.to_string(),
-        c.syllables.to_string(),
-        c.complex_words.to_string(),
-        score(|r| r.flesch_reading_ease),
-        score(|r| r.flesch_kincaid_grade),
-        score(|r| r.gunning_fog),
-        score(|r| r.average_sentence_length),
-        present_or_absent(
-            summary
-                .mean_dependency_distance
-                .map(|mdd| format!("{mdd:.2}")),
-        ),
-        render_nominalizations(summary.nominalizations),
-        present_or_absent(
-            summary
-                .passive_voice
-                .map(|v| v.passives.to_string())
-                .ok_or(Absence::NoParse),
-        ),
-    ]
-}
-
-/// A metric's rendered value, or `absent (<reason>)`.
-fn present_or_absent(value: Result<String, Absence>) -> String {
-    value.unwrap_or_else(|absence| format!("absent ({absence})"))
 }
 
 fn render_nominalizations(n: NominalizationCount) -> String {
@@ -569,18 +528,43 @@ mod tests {
         );
     }
 
-    /// The value in the table row of `name`, if the row is there.
-    fn row<'a>(rendered: &'a str, name: &str) -> Option<&'a str> {
+    /// The `worst`, `at` and `whole file` cells of the table row of `name`, if the row is there:
+    /// a row's cells hold no two spaces in a row, so two spaces part them.
+    fn cells<'a>(rendered: &'a str, name: &str) -> Option<[&'a str; 3]> {
         rendered.lines().skip(1).find_map(|line| {
-            let rest = line.trim_start().strip_prefix(name)?;
-            rest.starts_with("  ").then(|| rest.trim())
+            let mut parts = line
+                .split("  ")
+                .map(str::trim)
+                .filter(|cell| !cell.is_empty());
+            (parts.next() == Some(name)).then_some(())?;
+            let found: Vec<&str> = parts.collect();
+            found.try_into().ok()
         })
     }
 
-    /// Given a summary of 100 words, 4 sentences, 150 syllables and 10 complex words
+    /// The `whole file` cell of the table row of `name`, if the row is there.
+    fn whole_file<'a>(rendered: &'a str, name: &str) -> Option<&'a str> {
+        cells(rendered, name).map(|[_, _, whole]| whole)
+    }
+
+    /// The span of `range` in `source`.
+    // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+    #[allow(clippy::unwrap_used)]
+    fn span_of(source: &str, range: Range<usize>) -> Span {
+        let index = LineIndex::new(source);
+        Span {
+            start: index.position(range.start).unwrap(),
+            end: index.position(range.end).unwrap(),
+        }
+    }
+
+    /// Given a summary of 100 words, 4 sentences, 150 syllables and 10 complex words in one
+    /// passage at 1:1, with its longest sentence of 40 words at 3:1
     /// When it is rendered
-    /// Then a table follows M1's line: a `metric`/`value` header, then one row per metric with
-    /// the counts, the four scores to 2 decimals, and the absent syntactic metrics
+    /// Then a table follows M1's line: the header `metric`, `worst`, `at`, `whole file`, then one
+    /// row per metric with the counts, the four scores to 2 decimals, the worst values at their
+    /// positions, and the absent syntactic metrics, each column but the last padded to its widest
+    /// cell (M6 criterion 8)
     #[test]
     fn renders_counts_and_scores() {
         let counts = SurfaceCounts {
@@ -589,41 +573,63 @@ mod tests {
             syllables: 150,
             complex_words: 10,
         };
+        let r = readability(counts).unwrap();
+        let source = "a\n\nb\n";
+        let (first, third) = (Some(span_of(source, 0..1)), Some(span_of(source, 3..4)));
+        let nominalizations = NominalizationCount {
+            nominalizations: 5,
+            words: 100,
+        };
+        let found = |value| MetricWorst::Found { value, at: first };
         let summary = FileSummary {
             spans: 4,
             words: 100,
             counts,
-            readability: readability(counts),
-            nominalizations: NominalizationCount {
-                nominalizations: 5,
-                words: 100,
-            },
+            readability: Some(r),
+            nominalizations,
             mean_dependency_distance: Err(Absence::NoParse),
             passive_voice: None,
             parsed_sentences: 0,
-            worst_passages: NO_WORST_PASSAGES,
-            worst_sentences: NO_WORST_SENTENCES,
+            worst_passages: PassageWorsts {
+                flesch_reading_ease: found(r.flesch_reading_ease),
+                flesch_kincaid_grade: found(r.flesch_kincaid_grade),
+                gunning_fog: found(r.gunning_fog),
+                nominalization_ratio: MetricWorst::Found {
+                    value: nominalizations,
+                    at: first,
+                },
+            },
+            worst_sentences: SentenceWorsts {
+                sentence_length: MetricWorst::Found {
+                    value: 40,
+                    at: third,
+                },
+                ..NO_WORST_SENTENCES
+            },
         };
         assert_eq!(
             render(Path::new("notes.md"), &summary),
             "notes.md: 4 prose spans, 100 words\n\
-             \x20 metric                    value\n\
-             \x20 sentences                 4\n\
-             \x20 syllables                 150\n\
-             \x20 complex words             10\n\
-             \x20 Flesch Reading Ease       54.56\n\
-             \x20 Flesch-Kincaid Grade      11.86\n\
-             \x20 Gunning Fog               14.00\n\
-             \x20 average sentence length   25.00\n\
-             \x20 mean dependency distance  absent (no parse)\n\
-             \x20 nominalization ratio      0.050 (5 of 100 words)\n\
-             \x20 passive voice             absent (no parse)"
+             \x20 metric                    worst                   at   whole file\n\
+             \x20 sentences                 -                       -    4\n\
+             \x20 syllables                 -                       -    150\n\
+             \x20 complex words             -                       -    10\n\
+             \x20 Flesch Reading Ease       54.56                   1:1  54.56\n\
+             \x20 Flesch-Kincaid Grade      11.86                   1:1  11.86\n\
+             \x20 Gunning Fog               14.00                   1:1  14.00\n\
+             \x20 sentence length           40                      3:1  25.00\n\
+             \x20 mean dependency distance  absent (no parse)       -    absent (no parse)\n\
+             \x20 tree depth                absent (no parse)       -    -\n\
+             \x20 subordinate clauses       absent (no parse)       -    -\n\
+             \x20 center-embedding          absent (no parse)       -    -\n\
+             \x20 nominalization ratio      0.050 (5 of 100 words)  1:1  0.050 (5 of 100 words)\n\
+             \x20 passive voice             -                       -    absent (no parse)"
         );
     }
 
     /// Given a file without sentences
     /// When its summary is rendered
-    /// Then the counts are 0 and each score row says the scores are absent
+    /// Then the counts are 0 and each score row says the scores are absent, in `whole file`
     #[test]
     fn renders_absent_metrics() {
         let rendered = render(Path::new("h.md"), &unparsed("# Only a heading\n"));
@@ -632,27 +638,27 @@ mod tests {
             Some("h.md: 0 prose spans, 0 words")
         );
         for name in ["sentences", "syllables", "complex words"] {
-            assert_eq!(row(&rendered, name), Some("0"), "{rendered}");
+            assert_eq!(whole_file(&rendered, name), Some("0"), "{rendered}");
         }
         for name in [
             "Flesch Reading Ease",
             "Flesch-Kincaid Grade",
             "Gunning Fog",
-            "average sentence length",
+            "sentence length",
         ] {
             assert_eq!(
-                row(&rendered, name),
+                whole_file(&rendered, name),
                 Some("absent (no sentences)"),
                 "{rendered}"
             );
         }
         assert_eq!(
-            row(&rendered, "nominalization ratio"),
+            whole_file(&rendered, "nominalization ratio"),
             Some("absent (no words)"),
             "{rendered}"
         );
         assert_eq!(
-            row(&rendered, "passive voice"),
+            whole_file(&rendered, "passive voice"),
             Some("absent (no parse)"),
             "{rendered}"
         );
@@ -668,7 +674,7 @@ mod tests {
             assert_eq!(summary.nominalizations.ratio(), None, "{source:?}");
             let rendered = render(Path::new("e.md"), &summary);
             assert_eq!(
-                row(&rendered, "nominalization ratio"),
+                whole_file(&rendered, "nominalization ratio"),
                 Some("absent (no words)"),
                 "{source:?}"
             );
@@ -793,7 +799,7 @@ mod tests {
         assert_eq!(summary.passive_voice, None);
         let rendered = render(Path::new("p.md"), &summary);
         assert_eq!(
-            row(&rendered, "passive voice"),
+            whole_file(&rendered, "passive voice"),
             Some("absent (no parse)"),
             "{rendered}"
         );
@@ -817,7 +823,7 @@ mod tests {
             let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
             let rendered = render(Path::new("go.md"), &summary);
             assert_eq!(
-                row(&rendered, "mean dependency distance"),
+                whole_file(&rendered, "mean dependency distance"),
                 Some("absent (no content dependency)"),
                 "{rendered}"
             );
@@ -832,7 +838,7 @@ mod tests {
         let summary = unparsed(crate::testing::NOMZ_TEXT);
         let rendered = render(Path::new("n.md"), &summary);
         assert_eq!(
-            row(&rendered, "nominalization ratio"),
+            whole_file(&rendered, "nominalization ratio"),
             Some("0.286 (4 of 14 words)")
         );
     }
@@ -841,7 +847,7 @@ mod tests {
         /// Given generated paragraphs, with nominalizations and markup
         /// When their summary is rendered
         /// Then M1's line is followed by the header and exactly one row per metric, in order,
-        /// each holding the summary's value or its absence
+        /// each holding the summary's value or its absence under `whole file`
         #[test]
         fn the_table_has_one_row_per_metric(md in nominal_paragraphs()) {
             let summary = unparsed(&md);
@@ -855,17 +861,17 @@ mod tests {
             let c = summary.counts;
             for (name, count) in [("sentences", c.sentences), ("syllables", c.syllables), ("complex words", c.complex_words)] {
                 let expected = count.to_string();
-                prop_assert_eq!(row(&rendered, name), Some(expected.as_str()));
+                prop_assert_eq!(whole_file(&rendered, name), Some(expected.as_str()));
             }
             let fre = summary.readability.map_or("absent (no sentences)".to_owned(), |r| format!("{:.2}", r.flesch_reading_ease));
-            prop_assert_eq!(row(&rendered, "Flesch Reading Ease"), Some(fre.as_str()));
+            prop_assert_eq!(whole_file(&rendered, "Flesch Reading Ease"), Some(fre.as_str()));
             let fog = summary.readability.map_or("absent (no sentences)".to_owned(), |r| format!("{:.2}", r.gunning_fog));
-            prop_assert_eq!(row(&rendered, "Gunning Fog"), Some(fog.as_str()));
-            prop_assert_eq!(row(&rendered, "mean dependency distance"), Some("absent (no parse)"));
-            prop_assert_eq!(row(&rendered, "passive voice"), Some("absent (no parse)"));
+            prop_assert_eq!(whole_file(&rendered, "Gunning Fog"), Some(fog.as_str()));
+            prop_assert_eq!(whole_file(&rendered, "mean dependency distance"), Some("absent (no parse)"));
+            prop_assert_eq!(whole_file(&rendered, "passive voice"), Some("absent (no parse)"));
             let n = summary.nominalizations;
             let ratio = n.ratio().map_or("absent (no words)".to_owned(), |r| format!("{r:.3} ({} of {} words)", n.nominalizations, n.words));
-            prop_assert_eq!(row(&rendered, "nominalization ratio"), Some(ratio.as_str()));
+            prop_assert_eq!(whole_file(&rendered, "nominalization ratio"), Some(ratio.as_str()));
         }
     }
 
@@ -1355,6 +1361,88 @@ mod tests {
             assert_eq!(cells(&rows, "tree depth"), Some(["4", "1:1", "-"]));
             assert_eq!(cells(&rows, "subordinate clauses"), Some(["1", "1:1", "-"]));
             assert_eq!(cells(&rows, "center-embedding"), Some(["8", "1:1", "-"]));
+        }
+    }
+
+    mod table_layout {
+        use crate::summary::layout;
+        use proptest::prelude::*;
+
+        /// A cell: one to three words of letters, digits and `:().-é`, one space apart, so it
+        /// holds no two spaces and starts and ends with no space.
+        fn cell() -> impl Strategy<Value = String> {
+            prop::collection::vec("[a-zA-Z0-9:().é-]{1,12}", 1..=3).prop_map(|w| w.join(" "))
+        }
+
+        fn grid() -> impl Strategy<Value = Vec<[String; 4]>> {
+            prop::collection::vec(prop::array::uniform4(cell()), 1..=14)
+        }
+
+        fn width(cell: &str) -> usize {
+            cell.chars().count()
+        }
+
+        /// Where each column starts: two spaces in, then two spaces past the widest cell of
+        /// the column before it.
+        fn column_starts(grid: &[[String; 4]]) -> [usize; 4] {
+            let widths: [usize; 4] =
+                std::array::from_fn(|k| grid.iter().map(|row| width(&row[k])).max().unwrap_or(0));
+            let mut start = 2;
+            std::array::from_fn(|k| {
+                let this = start;
+                start += widths[k] + 2;
+                this
+            })
+        }
+
+        /// `line` cut at `starts` (in characters), the last piece running to the line's end;
+        /// `None` when the line is too short for a cut.
+        fn cut(line: &str, starts: [usize; 4]) -> Option<Vec<String>> {
+            let chars: Vec<char> = line.chars().collect();
+            let ends = [starts[1], starts[2], starts[3], chars.len()];
+            starts
+                .iter()
+                .zip(ends)
+                .map(|(&start, end)| chars.get(start..end).map(|c| c.iter().collect()))
+                .collect()
+        }
+
+        fn layout_law(grid: &[[String; 4]]) -> Result<(), TestCaseError> {
+            let lines = layout(grid);
+            prop_assert_eq!(lines.len(), grid.len());
+            let starts = column_starts(grid);
+            for (line, row) in lines.iter().zip(grid) {
+                prop_assert!(line.starts_with("  "), "{:?}", line);
+                prop_assert!(!line.ends_with(' '), "{:?}", line);
+                let pieces = cut(line, starts).unwrap_or_default();
+                let cells: Vec<&str> = pieces.iter().map(|p| p.trim_end_matches(' ')).collect();
+                prop_assert_eq!(
+                    &cells,
+                    &row.iter().map(String::as_str).collect::<Vec<_>>(),
+                    "{:?}",
+                    line
+                );
+                prop_assert_eq!(
+                    pieces.last(),
+                    row.last(),
+                    "the last column is padded: {:?}",
+                    line
+                );
+            }
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a grid of 1 to 14 rows of four non-empty cells without two spaces in a row
+            /// and without a leading or trailing space
+            /// When it is laid out
+            /// Then every line starts with two spaces and ends without one, column k starts two
+            /// spaces past the widest cell of column k - 1 (the first two spaces in), cutting a
+            /// line there gives back its cells, and the last column is not padded (M6 c8, P21)
+            #[test]
+            fn columns_start_past_the_widest_cell_before_them(grid in grid()) {
+                layout_law(&grid)?;
+            }
         }
     }
 }

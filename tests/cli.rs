@@ -61,15 +61,27 @@ fn library_summary(path: &Path) -> FileSummary {
     unparsed_summary(path, &source)
 }
 
-/// The value in the table row of `name` among `lines`, if the row is there.
-fn row<'a>(lines: &[&'a str], name: &str) -> Option<&'a str> {
+/// The `worst`, `at` and `whole file` cells of the table row of `name` among `lines`, if the
+/// row is there: a row's cells hold no two spaces in a row, so two spaces part them.
+fn cells<'a>(lines: &[&'a str], name: &str) -> Option<[&'a str; 3]> {
     lines.iter().find_map(|line| {
-        let rest = line.trim_start().strip_prefix(name)?;
-        rest.starts_with("  ").then(|| rest.trim())
+        let mut parts = line
+            .split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty());
+        (parts.next() == Some(name)).then_some(())?;
+        let found: Vec<&str> = parts.collect();
+        found.try_into().ok()
     })
 }
 
-/// Asserts that the table rows of `path` hold the library's counts and scores (2 decimals).
+/// The `whole file` cell of the table row of `name` among `lines`, if the row is there.
+fn whole_file<'a>(lines: &[&'a str], name: &str) -> Option<&'a str> {
+    cells(lines, name).map(|[_, _, whole]| whole)
+}
+
+/// Asserts that the table rows of `path` hold the library's counts and scores (2 decimals)
+/// under `whole file`.
 // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
 #[allow(clippy::unwrap_used)]
 fn assert_rows_follow_the_library(table: &[&str], path: &Path) {
@@ -80,16 +92,20 @@ fn assert_rows_follow_the_library(table: &[&str], path: &Path) {
         ("syllables", c.syllables),
         ("complex words", c.complex_words),
     ] {
-        assert_eq!(row(table, name), Some(count.to_string().as_str()), "{name}");
+        assert_eq!(
+            whole_file(table, name),
+            Some(count.to_string().as_str()),
+            "{name}"
+        );
     }
     for (name, value) in [
         ("Flesch Reading Ease", r.flesch_reading_ease),
         ("Flesch-Kincaid Grade", r.flesch_kincaid_grade),
         ("Gunning Fog", r.gunning_fog),
-        ("average sentence length", r.average_sentence_length),
+        ("sentence length", r.average_sentence_length),
     ] {
         assert_eq!(
-            row(table, name),
+            whole_file(table, name),
             Some(format!("{value:.2}").as_str()),
             "{name}"
         );
@@ -114,13 +130,17 @@ fn analyze_prints_surface_metrics() {
     }
     // Witnesses: sample.md holds 4 sentences (paragraph, two tight items, blockquote); plain.txt
     // holds 2 hard-wrapped sentences of 9 syllables and no complex word.
-    assert_eq!(row(&lines[..per_file], "sentences"), Some("4"), "{stdout}");
+    assert_eq!(
+        whole_file(&lines[..per_file], "sentences"),
+        Some("4"),
+        "{stdout}"
+    );
     let plain = &lines[per_file..];
     assert_eq!(
         (
-            row(plain, "sentences"),
-            row(plain, "syllables"),
-            row(plain, "complex words")
+            whole_file(plain, "sentences"),
+            whole_file(plain, "syllables"),
+            whole_file(plain, "complex words")
         ),
         (Some("2"), Some("9"), Some("0"))
     );
@@ -128,8 +148,8 @@ fn analyze_prints_surface_metrics() {
 
 /// Given a Markdown file holding the NOMZ sentence (4 nominalizations of 14 words)
 /// When `vernier analyze` runs on it
-/// Then its nominalization row gives the ratio as the library renders it, `4 of 14` words, and
-/// its passive voice row says absent (no parse)
+/// Then its nominalization row gives the ratio as the library renders it, `4 of 14` words under
+/// `worst` and `whole file`, and its passive voice row says absent (no parse)
 #[test]
 fn analyze_prints_the_nominalization_ratio() {
     let path = fixture("nominal.md");
@@ -139,15 +159,13 @@ fn analyze_prints_the_nominalization_ratio() {
     let expected = expected_line(&path);
     let (lines, library): (Vec<&str>, Vec<&str>) =
         (stdout.lines().collect(), expected.lines().collect());
+    let ratio = cells(&lines, "nominalization ratio");
+    assert_eq!(ratio, cells(&library, "nominalization ratio"), "{stdout}");
+    let [worst, _, whole] = ratio.unwrap_or_default();
+    assert!(worst.contains("(4 of 14 words)"), "{worst}");
+    assert!(whole.contains("(4 of 14 words)"), "{whole}");
     assert_eq!(
-        row(&lines, "nominalization ratio"),
-        row(&library, "nominalization ratio"),
-        "{stdout}"
-    );
-    let ratio = row(&lines, "nominalization ratio").unwrap_or_default();
-    assert!(ratio.contains("(4 of 14 words)"), "{ratio}");
-    assert_eq!(
-        row(&lines, "passive voice"),
+        whole_file(&lines, "passive voice"),
         Some("absent (no parse)"),
         "{stdout}"
     );
@@ -155,7 +173,8 @@ fn analyze_prints_the_nominalization_ratio() {
 
 /// Given the file with a 30-word sentence, which `check` flags
 /// When `vernier analyze` runs on it
-/// Then it prints M1's line and the table with one row per metric, and exits 0
+/// Then it prints M1's line and the table, its header `metric`, `worst`, `at`, `whole file`,
+/// with one row per metric, and exits 0
 #[test]
 fn analyze_prints_a_metrics_table_and_exits_0_on_a_flagged_file() {
     let path = fixture("long.md");
@@ -167,10 +186,56 @@ fn analyze_prints_a_metrics_table_and_exits_0_on_a_flagged_file() {
         lines[0].starts_with(&format!("{}: ", path.display())),
         "{stdout}"
     );
-    assert!(lines[1].trim_start().starts_with("metric"), "{stdout}");
+    assert_eq!(
+        cells(&lines[1..2], "metric"),
+        Some(["worst", "at", "whole file"]),
+        "{stdout}"
+    );
     for name in vernier::summary::METRICS {
-        assert!(row(&lines, name).is_some(), "{name}: {stdout}");
+        assert!(cells(&lines, name).is_some(), "{name}: {stdout}");
     }
+}
+
+/// Runs `vernier` from the crate's directory, so a relative path reads as the spec writes it.
+// why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+#[allow(clippy::unwrap_used)]
+fn vernier_in_the_crate(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_vernier"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Given `tests/fixtures/long.md` (37 words, so one passage, the whole file) and no model
+/// When `vernier analyze tests/fixtures/long.md` runs
+/// Then it prints M6 criterion 9's table exactly, the no-model notice on stderr, and exits 0
+#[test]
+fn analyze_prints_the_long_fixtures_table_exactly() {
+    let out = vernier_in_the_crate(&["analyze", "tests/fixtures/long.md"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "tests/fixtures/long.md: 2 prose spans, 37 words\n\
+         \x20 metric                    worst              at    whole file\n\
+         \x20 sentences                 -                  -     3\n\
+         \x20 syllables                 -                  -     53\n\
+         \x20 complex words             -                  -     2\n\
+         \x20 Flesch Reading Ease       73.13              3:1   73.13\n\
+         \x20 Flesch-Kincaid Grade      6.12               3:1   6.12\n\
+         \x20 Gunning Fog               7.10               3:1   7.10\n\
+         \x20 sentence length           30                 3:20  12.33\n\
+         \x20 mean dependency distance  absent (no parse)  -     absent (no parse)\n\
+         \x20 tree depth                absent (no parse)  -     -\n\
+         \x20 subordinate clauses       absent (no parse)  -     -\n\
+         \x20 center-embedding          absent (no parse)  -     -\n\
+         \x20 nominalization ratio      0.000              -     0.000 (0 of 37 words)\n\
+         \x20 passive voice             -                  -     absent (no parse)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("{NO_MODEL}\n")
+    );
 }
 
 /// Given a readable Markdown file and a readable plain-text file
