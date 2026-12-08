@@ -20,7 +20,7 @@ use vernier::prose::SourceFormat;
 use vernier::summary::{
     FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
 };
-use vernier::verdict::{broken_rules, file_line};
+use vernier::verdict::{broken_rules, file_line, run_line};
 use vernier::worst::Aggregate;
 
 /// Exit code when every file was reported and, for `check`, no sentence was flagged.
@@ -198,7 +198,7 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
     if args.format == OutputFormat::Json {
         outcomes.push(print_document(mode.aggregate(), &reports, out, err)?);
     }
-    print_run(mode, args.format, &reports, out)?;
+    print_run(mode, args, &reports, out)?;
     out.flush()?;
     Ok(outcomes)
 }
@@ -420,22 +420,24 @@ fn print_report<W: Write>(
     }
 }
 
-/// Writes the run of the reported files after the last file's output: `analyze`'s run block in
-/// `text` and `compact` from two reported files on (delta 001 M7); nothing otherwise.
-fn print_run<W: Write>(
-    mode: Mode,
-    format: OutputFormat,
-    reports: &[Report],
-    out: &mut W,
-) -> io::Result<()> {
+/// Writes the run of the reported files after the last file's output, from two reported files
+/// on (delta 001 M7): `analyze`'s run block in `text` and `compact`, `check`'s run line in
+/// `text` when some file breaks a rule; nothing otherwise.
+fn print_run<W: Write>(mode: Mode, args: &Args, reports: &[Report], out: &mut W) -> io::Result<()> {
     let paths = paths_of(reports);
     let files = run_files(reports, &paths);
-    match (mode, format) {
+    match (mode, args.format) {
         (Mode::Analyze(aggregate), OutputFormat::Text | OutputFormat::Compact) => {
             summarize_run(&files, aggregate)
                 .map_or(Ok(()), |run| writeln!(out, "{}", render_run(&run)))
         }
-        (Mode::Check, _) | (Mode::Analyze(_), OutputFormat::Json) => Ok(()),
+        (Mode::Check, OutputFormat::Text) => {
+            let analyses: Vec<&FileAnalysis> = reports.iter().map(|r| &r.analysis).collect();
+            summarize_run(&files, Aggregate::Worst)
+                .and_then(|run| run_line(&run, &analyses, &thresholds(args)))
+                .map_or(Ok(()), |line| writeln!(out, "{line}"))
+        }
+        (Mode::Check, OutputFormat::Compact) | (_, OutputFormat::Json) => Ok(()),
     }
 }
 

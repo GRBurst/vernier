@@ -8,6 +8,7 @@ vernier analyze README.md                  # per file: M1 line + a table (metric
 vernier analyze --aggregate p90 README.md  # the same with each metric's 90th percentile (p90) in place of its worst; --aggregate worst|p90, default worst
 vernier analyze README.md docs/*.md        # two or more files: after the last table a run block (run: N files, P prose spans, W words + a table with PATH:LINE:COL, whole run)
 vernier check README.md                    # warning[CognitiveOverload] per flagged sentence; exit 1 if any; 2 (wins) if a file is unreadable, the model cannot load, a sentence cannot be parsed or stdout cannot be written
+vernier check README.md docs/*.md          # text only: after a flagged file's diagnostics its line (PATH: worst <metric> <value> at LINE:COL (max M); … per broken rule); for two or more files a last run line (run: … at PATH:LINE:COL …)
 vernier check --format compact README.md   # path:line:col: CognitiveOverload: LongSentence: …
 vernier check --format json README.md      # one JSON document, schema_version 2
 ```

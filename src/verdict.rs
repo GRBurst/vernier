@@ -2,7 +2,7 @@
 //! naming each broken rule's worst value, its position and the rule's maximum.
 
 use crate::analysis::{FileAnalysis, Flag, SyntacticFlag, Thresholds};
-use crate::summary::{FileSummary, rows};
+use crate::summary::{FileSummary, RunSummary, rows, run_rows};
 
 /// A rule `check` flags sentences for, in the order its lines name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,17 @@ pub fn file_line(
     parts(&rows(summary), broken, t).map(|parts| format!("{path}: {parts}"))
 }
 
+/// The line `check` prints last for a run of two or more files: `run: ` and one part per rule
+/// some file of `files` breaks, read from the run's table; none when no file breaks a rule.
+pub fn run_line(run: &RunSummary<'_>, files: &[&FileAnalysis], t: &Thresholds) -> Option<String> {
+    let broken: Vec<Vec<Rule>> = files.iter().map(|f| broken_rules(f)).collect();
+    let union: Vec<Rule> = Rule::ALL
+        .into_iter()
+        .filter(|r| broken.iter().any(|b| b.contains(r)))
+        .collect();
+    parts(&run_rows(run), &union, t).map(|parts| format!("run: {parts}"))
+}
+
 /// One part per rule of `broken`, joined with `; `, each read from its metric's row of `rows`;
 /// none when `broken` is empty.
 fn parts(rows: &[[String; 4]; 13], broken: &[Rule], t: &Thresholds) -> Option<String> {
@@ -123,10 +134,10 @@ mod tests {
     use super::*;
     use crate::analysis::{Syntax, analyze, analyze_parsed, syntactic_flags};
     use crate::prose::SourceFormat;
-    use crate::summary::summarize;
+    use crate::summary::{Span, summarize, summarize_run};
     use crate::testing::{
-        EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, any_file_analysis, source_for,
-        tokens_from_conllu,
+        EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, Run, any_file_analysis, any_run, measured_run,
+        run_files, source_for, tokens_from_conllu,
     };
     use crate::worst::{Aggregate, MetricWorst, sentence_worsts};
     use proptest::prelude::*;
@@ -249,7 +260,82 @@ mod tests {
         (!broken.is_empty()).then(|| format!("{head}: {}", parts.join("; ")))
     }
 
+    /// The worst value of `rule`'s metric in the summary `s`, when it has one.
+    fn worst_value(s: &FileSummary, rule: Rule) -> Option<f64> {
+        let w = &s.worst_sentences;
+        let found = |m: &MetricWorst<usize, Span>| match m {
+            MetricWorst::Found { value, .. } => Some(*value as f64),
+            MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+        };
+        match rule {
+            Rule::LongSentence => found(&w.sentence_length),
+            Rule::HighMdd => match w.mean_dependency_distance {
+                MetricWorst::Found { value, .. } => Some(value),
+                MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+            },
+            Rule::DeepTree => found(&w.tree_depth),
+            Rule::ClauseOverload => found(&w.subordinate_clauses),
+            Rule::CenterEmbedding => found(&w.center_embedding),
+        }
+    }
+
+    /// The fold of the files' worst values of `rule`'s metric: the earliest file holding the
+    /// highest one.
+    fn file_holding_the_worst(summaries: &[&FileSummary], rule: Rule) -> Option<usize> {
+        let mut held: Option<(usize, f64)> = None;
+        for (i, s) in summaries.iter().enumerate() {
+            if let Some(v) = worst_value(s, rule)
+                && held.is_none_or(|(_, w)| v > w)
+            {
+                held = Some((i, v));
+            }
+        }
+        held.map(|(i, _)| i)
+    }
+
+    /// The row of `table` under `rule`'s label.
+    fn row_of(table: &[[String; 4]; 13], rule: Rule) -> Result<[String; 4], TestCaseError> {
+        table
+            .iter()
+            .find(|row| row[0] == label(rule))
+            .cloned()
+            .ok_or_else(|| TestCaseError::fail(format!("no row {}", label(rule))))
+    }
+
     proptest! {
+        /// Given runs of two or more files flagged under any thresholds
+        /// When their run line is written
+        /// Then there is none exactly when no file breaks a rule; else `run: ` and one part per
+        /// rule some file breaks, in `Rule::ALL`'s order, read from the run's table, each value
+        /// and position those of the earliest file holding the run's worst, with its path (P25)
+        #[test]
+        fn a_runs_line_names_each_rule_its_files_break(run in any_run(), t in any_thresholds()) {
+            let run: Run = run.into_iter().map(|(p, s, f)| (p, s, with_flags(f, &t))).collect();
+            let measured = measured_run(&run, Aggregate::Worst)?;
+            let Some(summary) = summarize_run(&run_files(&run, &measured), Aggregate::Worst) else {
+                return Ok(());
+            };
+            let analyses: Vec<&FileAnalysis> = run.iter().map(|(_, _, f)| f).collect();
+            let union: Vec<Rule> = Rule::ALL
+                .into_iter()
+                .filter(|r| analyses.iter().any(|f| broken_rules(f).contains(r)))
+                .collect();
+            let table = run_rows(&summary);
+            prop_assert_eq!(
+                run_line(&summary, &analyses, &t),
+                expected_line("run", &table, &union, &t)
+            );
+            let summaries: Vec<&FileSummary> = measured.iter().map(|(s, _)| s).collect();
+            for r in union {
+                let i = file_holding_the_worst(&summaries, r)
+                    .ok_or_else(|| TestCaseError::fail("a broken rule without a worst"))?;
+                let [_, value, at, _] = row_of(&rows(summaries[i]), r)?;
+                let [_, run_value, run_at, _] = row_of(&table, r)?;
+                prop_assert_eq!(run_value, value);
+                prop_assert_eq!(run_at, format!("{}:{at}", run[i].0));
+            }
+        }
+
         /// Given files flagged under any thresholds and their summaries
         /// When their file line is written
         /// Then there is none exactly when the file breaks no rule, else the path, `: ` and one

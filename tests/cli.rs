@@ -971,6 +971,92 @@ fn check_names_the_worst_broken_rule_after_the_diagnostics() {
     );
 }
 
+/// Given `tests/fixtures/long.md` (flagged) and `tests/fixtures/nominal.md` (14 words, no
+/// diagnostic) and no model
+/// When `vernier check` runs on both, in that order, from the crate's directory
+/// Then it prints long.md's diagnostic, its file line and an empty line, nothing for nominal.md,
+/// and last the run line without an empty line after it; it exits 1 with the no-model notice
+/// (M7 criterion 10)
+#[test]
+fn check_counts_a_file_without_a_diagnostic_toward_the_run() {
+    let long = "tests/fixtures/long.md";
+    let out = vernier_in_the_crate(&["check", long, "tests/fixtures/nominal.md"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "{}tests/fixtures/long.md: worst sentence length 30 at 3:20 (max 25)\n\
+             \n\
+             run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 25)\n",
+            diagnostics_text(long)
+        )
+    );
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!("{NO_MODEL}\n")
+    );
+}
+
+/// Given `tests/fixtures/long.md` and `tests/fixtures/passages.md` (each with a 30-word
+/// sentence) and no model
+/// When `vernier check` runs on both from the crate's directory
+/// Then each file's diagnostics are followed by its file line and an empty line, and the run
+/// line names the earlier file's sentence on the tie, with its path, last (M7 criterion 8)
+#[test]
+fn check_prints_each_files_line_and_the_run_line() {
+    let (long, passages) = ("tests/fixtures/long.md", "tests/fixtures/passages.md");
+    let out = vernier_in_the_crate(&["check", long, passages]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "{}{long}: worst sentence length 30 at 3:20 (max 25)\n\n\
+             {}{passages}: worst sentence length 30 at 9:1 (max 25)\n\n\
+             run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 25)\n",
+            diagnostics_text(long),
+            diagnostics_text(passages)
+        )
+    );
+}
+
+/// Given the sample file and the plain-text file, neither breaking a rule
+/// When `vernier check` runs on both
+/// Then it prints nothing, neither file lines nor a run line, and exits 0 (M7 criterion 7)
+#[test]
+fn check_prints_no_run_line_without_a_file_line() {
+    assert_eq!(
+        check(&[], &[&fixture("sample.md"), &fixture("plain.txt")]),
+        (Some(0), String::new())
+    );
+}
+
+/// Given the long-sentence file and a missing file
+/// When `vernier check` runs on both
+/// Then one file is reported, so no line starts `run:`, and it exits 2 (M7 criterion 7)
+#[test]
+fn check_prints_no_run_line_for_one_reported_file() {
+    let (code, stdout) = check(&[], &[&fixture("long.md"), &missing()]);
+    assert_eq!(code, Some(2));
+    assert!(
+        !stdout.lines().any(|line| line.starts_with("run:")),
+        "{stdout}"
+    );
+}
+
+/// Given the long-sentence file and `nominal.md` (no diagnostic)
+/// When `vernier check --format compact` runs on both
+/// Then it prints long.md's one compact line and neither a file line nor a run line (the
+/// delta's Non-Goal on `compact`)
+#[test]
+fn check_compact_prints_no_file_or_run_line() {
+    let long = fixture("long.md");
+    let (code, stdout) = check(&["--format", "compact"], &[&long, &fixture("nominal.md")]);
+    assert_eq!(code, Some(1));
+    let (_, alone) = check(&["--format", "compact"], &[&long]);
+    assert_eq!(alone.lines().count(), 1, "{alone}");
+    assert_eq!(stdout, alone);
+}
+
 /// Given the sample file and a limit of 10 words
 /// When `vernier check --format compact` runs
 /// Then exactly its 13-word sentence (line 7, column 1) is flagged and it exits 1
