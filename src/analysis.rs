@@ -104,6 +104,10 @@ pub enum Absence {
     TooLongForTheModel,
     /// Parsed, but without a content dependency to measure.
     NoContentDependency,
+    /// The file has no sentence.
+    NoSentences,
+    /// The file has no word.
+    NoWords,
 }
 
 impl fmt::Display for Absence {
@@ -112,6 +116,8 @@ impl fmt::Display for Absence {
             Self::NoParse => "no parse",
             Self::TooLongForTheModel => "too long for the model",
             Self::NoContentDependency => "no content dependency",
+            Self::NoSentences => "no sentences",
+            Self::NoWords => "no words",
         })
     }
 }
@@ -739,6 +745,8 @@ mod tests {
             Absence::NoContentDependency.to_string(),
             "no content dependency"
         );
+        assert_eq!(Absence::NoSentences.to_string(), "no sentences");
+        assert_eq!(Absence::NoWords.to_string(), "no words");
     }
 
     /// Given `Go.` and `Stop!`
