@@ -271,7 +271,7 @@ mod tests {
         EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT, ProjectedRoots,
         any_file_summary, markdown_document, tokens_from_conllu,
     };
-    use crate::worst::MetricWorst;
+    use crate::worst::{Aggregate, MetricWorst};
     use proptest::prelude::*;
     use serde_json::{Value, json};
 
@@ -286,7 +286,7 @@ mod tests {
     fn measured(source: &str, t: &Thresholds) -> (FileSummary, Vec<Diagnostic>) {
         let file = analyze(source, SourceFormat::Markdown, t);
         (
-            summarize(source, SourceFormat::Markdown, &file).unwrap(),
+            summarize(source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap(),
             diagnostics(source, &file, t).unwrap(),
         )
     }
@@ -347,7 +347,7 @@ mod tests {
             &mut crate::testing::EveryTooLong,
         )
         .unwrap();
-        let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+        let summary = summarize(source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
         let value = parsed(&[FileReport {
             path: "p.md".to_owned(),
             summary: &summary,
@@ -628,7 +628,7 @@ mod tests {
         let file =
             crate::analysis::analyze_parsed(source, SourceFormat::Markdown, &THRESHOLDS, parser)
                 .unwrap();
-        let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+        let summary = summarize(source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
         document_of(&summary)["files"][0]["metrics"].clone()
     }
 

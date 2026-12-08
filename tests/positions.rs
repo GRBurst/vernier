@@ -10,6 +10,7 @@ use vernier::json::{FileReport, document};
 use vernier::prose::{SourceFormat, blocks};
 use vernier::sentence::sentences;
 use vernier::summary::summarize;
+use vernier::worst::Aggregate;
 
 /// Every sentence flagged: no sentence has fewer than 1 word.
 const EVERY_SENTENCE: Thresholds = Thresholds {
@@ -103,7 +104,7 @@ proptest! {
             })
             .collect();
         prop_assert_eq!(found.len(), ends.len());
-        let summary = summarize(&source, SourceFormat::Markdown, &file).unwrap();
+        let summary = summarize(&source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
         let report = FileReport { path: "f.md".to_owned(), summary: &summary, diagnostics: &found };
         let json: serde_json::Value = serde_json::from_str(&document(&[report]).unwrap()).unwrap();
         for (i, (d, (first, last))) in found.iter().zip(ends).enumerate() {

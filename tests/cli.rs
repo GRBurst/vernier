@@ -8,6 +8,7 @@ use vernier::analysis::{Thresholds, analyze};
 use vernier::cli::Cli;
 use vernier::prose::SourceFormat;
 use vernier::summary::{FileSummary, render, summarize};
+use vernier::worst::Aggregate;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -28,7 +29,13 @@ const THRESHOLDS: Thresholds = Thresholds {
 #[allow(clippy::unwrap_used)]
 fn unparsed_summary(path: &Path, source: &str) -> FileSummary {
     let format = SourceFormat::from_path(path);
-    summarize(source, format, &analyze(source, format, &THRESHOLDS)).unwrap()
+    summarize(
+        source,
+        format,
+        &analyze(source, format, &THRESHOLDS),
+        Aggregate::Worst,
+    )
+    .unwrap()
 }
 
 fn missing() -> PathBuf {

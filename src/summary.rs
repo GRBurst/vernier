@@ -31,9 +31,9 @@ pub struct FileSummary {
     pub passive_voice: Option<PassiveVoice>,
     /// The sentences the parser gave a tree.
     pub parsed_sentences: usize,
-    /// The worst passage for each passage metric, located in the source.
+    /// The worst (or p90) passage for each passage metric, located in the source.
     pub worst_passages: PassageWorsts<Span>,
-    /// The worst sentence for each sentence metric, located in the source.
+    /// The worst (or p90) sentence for each sentence metric, located in the source.
     pub worst_sentences: SentenceWorsts<Span>,
 }
 
@@ -69,11 +69,13 @@ pub fn passive_voice(file: &FileAnalysis) -> (Option<PassiveVoice>, usize) {
 /// Counts the words of `source`'s block prose (so inline markup inside a word splits no word),
 /// and takes the prose spans, counts, scores, nominalizations, mean dependency distance
 /// and passives from `file`, the analysis of `source` read as `format` (with or without a parse;
-/// this adds no parse), with each metric's worst unit located in `source`.
+/// this adds no parse), with each metric's `aggregate` (its worst or p90 unit) located in
+/// `source`.
 pub fn summarize(
     source: &str,
     format: SourceFormat,
     file: &FileAnalysis,
+    aggregate: Aggregate,
 ) -> Result<FileSummary, PositionError> {
     let (voice, parsed_sentences) = passive_voice(file);
     let index = LineIndex::new(source);
@@ -89,8 +91,8 @@ pub fn summarize(
         mean_dependency_distance: file.mean_dependency_distance(),
         passive_voice: voice,
         parsed_sentences,
-        worst_passages: located_passages(passage_worsts(file, Aggregate::Worst), &index)?,
-        worst_sentences: located_sentences(sentence_worsts(file, Aggregate::Worst), &index)?,
+        worst_passages: located_passages(passage_worsts(file, aggregate), &index)?,
+        worst_sentences: located_sentences(sentence_worsts(file, aggregate), &index)?,
     })
 }
 
@@ -340,6 +342,7 @@ mod tests {
             source,
             SourceFormat::Markdown,
             &analyze(source, SourceFormat::Markdown, &THRESHOLDS),
+            Aggregate::Worst,
         )
         .unwrap()
     }
@@ -742,7 +745,7 @@ mod tests {
         fn summarize_takes_the_parse_metrics(md in nominal_paragraphs()) {
             let surface = unparsed(&md);
             let file = parsed(&md);
-            let summary = summarize(&md, SourceFormat::Markdown, &file).unwrap();
+            let summary = summarize(&md, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
             let (voice, parsed_sentences) = passive_voice(&file);
             let index = LineIndex::new(&md);
             prop_assert_eq!(summary, FileSummary {
@@ -771,6 +774,7 @@ mod tests {
             crate::testing::NOMZ_TEXT,
             SourceFormat::Markdown,
             &parsed(crate::testing::NOMZ_TEXT),
+            Aggregate::Worst,
         )
         .unwrap();
         assert_eq!(surface.nominalizations.nominalizations, 4);
@@ -799,7 +803,7 @@ mod tests {
             &mut crate::testing::EveryTooLong,
         )
         .unwrap();
-        let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+        let summary = summarize(source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
         assert_eq!(summary.passive_voice, None);
         let rendered = render(Path::new("p.md"), &summary);
         assert_eq!(
@@ -824,7 +828,8 @@ mod tests {
                 &mut crate::testing::ProjectedRoots,
             )
             .unwrap();
-            let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+            let summary =
+                summarize(source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
             let rendered = render(Path::new("go.md"), &summary);
             assert_eq!(
                 whole_file(&rendered, "mean dependency distance"),
@@ -947,9 +952,10 @@ mod tests {
         use crate::analysis::{FileAnalysis, Thresholds, analyze};
         use crate::diagnostic::{Diagnostic, diagnostics};
         use crate::passage::{passage_bounds, passages};
+        use crate::position::LineIndex;
         use crate::position::Position;
         use crate::prose::SourceFormat;
-        use crate::summary::{FileSummary, Span, summarize};
+        use crate::summary::{FileSummary, Span, located_passages, located_sentences, summarize};
         use crate::testing::markdown_document;
         use crate::worst::{Aggregate, MetricWorst, passage_worsts, sentence_worsts};
         use proptest::prelude::*;
@@ -991,7 +997,8 @@ mod tests {
             let fail = |e: crate::position::PositionError| TestCaseError::fail(e.to_string());
             let file = analyze(d, SourceFormat::Markdown, &EVERY_SENTENCE);
             let found = diagnostics(d, &file, &EVERY_SENTENCE).map_err(fail)?;
-            let summary = summarize(d, SourceFormat::Markdown, &file).map_err(fail)?;
+            let summary =
+                summarize(d, SourceFormat::Markdown, &file, Aggregate::Worst).map_err(fail)?;
             prop_assert_eq!(found.len(), file.sentences.len());
             Ok((file, found, summary))
         }
@@ -1078,6 +1085,59 @@ mod tests {
             (p.line(), p.column())
         }
 
+        proptest! {
+            /// Given a Markdown document
+            /// When it is summarized under each aggregate
+            /// Then its passage and sentence values are the core's under that aggregate, each
+            /// range located in the source (P8)
+            #[test]
+            fn the_summary_holds_the_aggregate_it_was_given(d in markdown_document()) {
+                let fail = |e: crate::position::PositionError| TestCaseError::fail(e.to_string());
+                let file = analyze(&d, SourceFormat::Markdown, &THRESHOLDS);
+                let index = LineIndex::new(&d);
+                for a in [Aggregate::Worst, Aggregate::P90] {
+                    let s = summarize(&d, SourceFormat::Markdown, &file, a).map_err(fail)?;
+                    let passages = located_passages(passage_worsts(&file, a), &index).map_err(fail)?;
+                    let sentences = located_sentences(sentence_worsts(&file, a), &index).map_err(fail)?;
+                    prop_assert_eq!(s.worst_passages, passages, "{:?}", a);
+                    prop_assert_eq!(s.worst_sentences, sentences, "{:?}", a);
+                }
+            }
+        }
+
+        /// Given `passages.md` (15 sentences, 5 passages)
+        /// When it is summarized under `P90`
+        /// Then sentence length is 11 starting at 3:82, and FKGL 7.66 from 3:82 to 11:20, as
+        /// under `Worst` (W3)
+        #[test]
+        fn the_passages_fixtures_p90_values_are_located() {
+            let source = include_str!("../tests/fixtures/passages.md");
+            let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
+            let summary = summarize(source, SourceFormat::Markdown, &file, Aggregate::P90).unwrap();
+            let length = summary.worst_sentences.sentence_length;
+            let MetricWorst::Found {
+                value: 11,
+                at: Some(span),
+            } = length
+            else {
+                panic!("{length:?}");
+            };
+            assert_eq!(line_column(span.start), (3, 82));
+            let fkgl = summary.worst_passages.flesch_kincaid_grade;
+            let MetricWorst::Found {
+                value,
+                at: Some(span),
+            } = fkgl
+            else {
+                panic!("{fkgl:?}");
+            };
+            assert_eq!(format!("{value:.2}"), "7.66");
+            assert_eq!(
+                (line_column(span.start), line_column(span.end)),
+                ((3, 82), (11, 20))
+            );
+        }
+
         /// Given `long.md` (one passage: its three sentences from 3:1 to 5:22)
         /// When it is summarized
         /// Then FRE, FKGL and Fog are located from 3:1 to 5:22, sentence length starts at 3:20,
@@ -1086,7 +1146,8 @@ mod tests {
         fn the_long_fixtures_worst_values_are_located() {
             let source = include_str!("../tests/fixtures/long.md");
             let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
-            let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+            let summary =
+                summarize(source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
             let w = summary.worst_passages;
             for located in [
                 at(&w.flesch_reading_ease),
@@ -1114,7 +1175,7 @@ mod tests {
             EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT,
             ProjectedRoots, any_file_summary, markdown_document, tokens_from_conllu,
         };
-        use crate::worst::MetricWorst;
+        use crate::worst::{Aggregate, MetricWorst};
         use proptest::prelude::*;
 
         type Rows = [[String; 4]; 13];
@@ -1254,7 +1315,7 @@ mod tests {
             #[test]
             fn a_documents_cells_read_in_their_kinds_format(d in markdown_document()) {
                 let file = analyze(&d, SourceFormat::Markdown, &THRESHOLDS);
-                let s = summarize(&d, SourceFormat::Markdown, &file).unwrap();
+                let s = summarize(&d, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
                 prop_assert_eq!(rows(&s).to_vec(), expected(&s));
             }
         }
@@ -1270,7 +1331,7 @@ mod tests {
         fn parsed_rows<P: Parser>(source: &str, parser: &mut P) -> Rows {
             let format = SourceFormat::Markdown;
             let file = analyze_parsed(source, format, &THRESHOLDS, parser).unwrap();
-            rows(&summarize(source, format, &file).unwrap())
+            rows(&summarize(source, format, &file, Aggregate::Worst).unwrap())
         }
 
         /// Given a whole-file nominalization count of 1 in 16 words (0.0625 exactly)
