@@ -1469,53 +1469,22 @@ mod tests {
     mod run {
         use super::THRESHOLDS;
         use super::cells::{expected, line_column};
-        use crate::analysis::{Absence, FileAnalysis, analyze};
+        use crate::analysis::{Absence, analyze};
         use crate::nominalization::NominalizationCount;
-        use crate::position::{Position, PositionError};
+        use crate::position::Position;
         use crate::prose::SourceFormat;
         use crate::readability::{SurfaceCounts, readability};
         use crate::summary::{
-            FileSummary, LocatedUnits, PassiveVoice, RunFile, RunSpan, RunSummary, layout,
-            locate_units, render_run, rows, run_rows, summarize, summarize_run,
+            FileSummary, PassiveVoice, RunFile, RunSpan, RunSummary, layout, render_run, rows,
+            run_rows, summarize_run,
         };
         use crate::syntax::DependencyDistance;
-        use crate::testing::{METRIC_NAMES, any_run, found, harder_of, nine};
+        use crate::testing::{
+            METRIC_NAMES, Run, any_run, found, harder_of, measured_run as measured, nine, run_files,
+        };
         use crate::worst::{Aggregate, MetricWorst, Worst, worse};
         use proptest::prelude::*;
         use proptest::test_runner::TestCaseError;
-
-        type Run = Vec<(String, String, FileAnalysis)>;
-
-        /// Each file's summary under `a` and its located units.
-        fn measured(
-            run: &Run,
-            a: Aggregate,
-        ) -> Result<Vec<(FileSummary, LocatedUnits)>, TestCaseError> {
-            let fail = |e: PositionError| TestCaseError::fail(e.to_string());
-            run.iter()
-                .map(|(_, source, f)| {
-                    Ok((
-                        summarize(source, SourceFormat::Markdown, f, a).map_err(fail)?,
-                        locate_units(source, f).map_err(fail)?,
-                    ))
-                })
-                .collect()
-        }
-
-        fn run_files<'a>(
-            run: &'a Run,
-            measured: &'a [(FileSummary, LocatedUnits)],
-        ) -> Vec<RunFile<'a>> {
-            run.iter()
-                .zip(measured)
-                .map(|((path, _, analysis), (summary, units))| RunFile {
-                    path,
-                    analysis,
-                    summary,
-                    units,
-                })
-                .collect()
-        }
 
         fn aggregate() -> impl Strategy<Value = Aggregate> {
             prop_oneof![Just(Aggregate::Worst), Just(Aggregate::P90)]

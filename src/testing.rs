@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
+use proptest::test_runner::TestCaseError;
 
 use crate::analysis::{
     Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax, Thresholds, analyze,
@@ -12,10 +13,12 @@ use crate::analysis::{
 use crate::dependency::{Parse, Parser, Token};
 use crate::nominalization::NominalizationCount;
 use crate::passive::Passive;
-use crate::position::LineIndex;
+use crate::position::{LineIndex, PositionError};
 use crate::prose::SourceFormat;
 use crate::readability::{Readability, SurfaceCounts, readability};
-use crate::summary::{FileSummary, PassiveVoice, Span};
+use crate::summary::{
+    FileSummary, LocatedUnits, PassiveVoice, RunFile, Span, locate_units, summarize,
+};
 use crate::syntax::{CenterEmbedding, DependencyDistance, SyntacticMetrics};
 use crate::worst::{Aggregate, Harder, MetricWorst, PassageWorsts, SentenceWorsts};
 
@@ -459,6 +462,41 @@ pub(crate) fn any_run() -> impl Strategy<Value = Vec<(String, String, FileAnalys
             .map(|(i, (source, f))| (format!("f{i}.md"), source, f))
             .collect()
     })
+}
+
+/// A run as `any_run` draws it: `(path, source, analysis)` per file.
+pub(crate) type Run = Vec<(String, String, FileAnalysis)>;
+
+/// Each file's summary under `a` and its located units.
+pub(crate) fn measured_run(
+    run: &Run,
+    a: Aggregate,
+) -> Result<Vec<(FileSummary, LocatedUnits)>, TestCaseError> {
+    let fail = |e: PositionError| TestCaseError::fail(e.to_string());
+    run.iter()
+        .map(|(_, source, f)| {
+            Ok((
+                summarize(source, SourceFormat::Markdown, f, a).map_err(fail)?,
+                locate_units(source, f).map_err(fail)?,
+            ))
+        })
+        .collect()
+}
+
+/// The run's files with their summaries and located units, in the order given.
+pub(crate) fn run_files<'a>(
+    run: &'a Run,
+    measured: &'a [(FileSummary, LocatedUnits)],
+) -> Vec<RunFile<'a>> {
+    run.iter()
+        .zip(measured)
+        .map(|((path, _, analysis), (summary, units))| RunFile {
+            path,
+            analysis,
+            summary,
+            units,
+        })
+        .collect()
 }
 
 /// A source for a synthetic analysis: `a` up to its last sentence's end, so every offset of its
