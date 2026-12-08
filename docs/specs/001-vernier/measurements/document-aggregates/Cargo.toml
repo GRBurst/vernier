@@ -1,0 +1,10 @@
+[package]
+name = "d001-agg"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+vernier = { path = "../.." }
+
+[workspace]
