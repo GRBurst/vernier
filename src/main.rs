@@ -285,7 +285,7 @@ fn examine<P: SentenceParser>(
         Some(parser) => analysis::analyze_parsed(source, format, &thresholds, parser)
             .map_err(ExamineError::Parse)?,
     };
-    let summary = summarize(source, format, &analysis);
+    let summary = summarize(source, format, &analysis).map_err(ExamineError::Locate)?;
     let diagnostics =
         diagnostic::diagnostics(source, &analysis, &thresholds).map_err(ExamineError::Locate)?;
     Ok(Report {

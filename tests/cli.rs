@@ -24,9 +24,11 @@ const THRESHOLDS: Thresholds = Thresholds {
 };
 
 /// The library's summary of `source`, read from `path`, analyzed without a parser.
+// why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+#[allow(clippy::unwrap_used)]
 fn unparsed_summary(path: &Path, source: &str) -> FileSummary {
     let format = SourceFormat::from_path(path);
-    summarize(source, format, &analyze(source, format, &THRESHOLDS))
+    summarize(source, format, &analyze(source, format, &THRESHOLDS)).unwrap()
 }
 
 fn missing() -> PathBuf {

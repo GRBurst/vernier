@@ -2,14 +2,17 @@
 //! file's metrics (M5): surface counts and scores (M2), mean dependency distance (M3), the
 //! nominalization ratio and passive voice (M4).
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
 use crate::block::Block;
 use crate::nominalization::NominalizationCount;
+use crate::position::{LineIndex, Position, PositionError};
 use crate::prose::{SourceFormat, blocks, prose};
 use crate::readability::{Readability, SurfaceCounts};
 use crate::words::count_words;
+use crate::worst::{MetricWorst, PassageWorsts, SentenceWorsts, passage_worsts, sentence_worsts};
 
 /// How much prose one file holds, and how readable it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +28,17 @@ pub struct FileSummary {
     pub passive_voice: Option<PassiveVoice>,
     /// The sentences the parser gave a tree.
     pub parsed_sentences: usize,
+    /// The worst passage for each passage metric, located in the source.
+    pub worst_passages: PassageWorsts<Span>,
+    /// The worst sentence for each sentence metric, located in the source.
+    pub worst_sentences: SentenceWorsts<Span>,
+}
+
+/// Where a worst value's unit lies: its first character, and just past its last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: Position,
+    pub end: Position,
 }
 
 /// A file's passive constructions, and how many of its parsed sentences hold one.
@@ -65,10 +79,15 @@ pub const METRICS: [&str; 10] = [
 /// Counts the prose spans of `source` and the words of its block prose (so inline markup inside a
 /// word splits no word), and takes the counts, scores, nominalizations, mean dependency distance
 /// and passives from `file`, the analysis of `source` read as `format` (with or without a parse;
-/// this adds no parse).
-pub fn summarize(source: &str, format: SourceFormat, file: &FileAnalysis) -> FileSummary {
+/// this adds no parse), with each metric's worst unit located in `source`.
+pub fn summarize(
+    source: &str,
+    format: SourceFormat,
+    file: &FileAnalysis,
+) -> Result<FileSummary, PositionError> {
     let (voice, parsed_sentences) = passive_voice(file);
-    FileSummary {
+    let index = LineIndex::new(source);
+    Ok(FileSummary {
         spans: prose(source, format).len(),
         words: blocks(source, format)
             .iter()
@@ -80,7 +99,55 @@ pub fn summarize(source: &str, format: SourceFormat, file: &FileAnalysis) -> Fil
         mean_dependency_distance: file.mean_dependency_distance(),
         passive_voice: voice,
         parsed_sentences,
-    }
+        worst_passages: located_passages(passage_worsts(file), &index)?,
+        worst_sentences: located_sentences(sentence_worsts(file), &index)?,
+    })
+}
+
+fn located_passages(
+    worsts: PassageWorsts<Range<usize>>,
+    index: &LineIndex<'_>,
+) -> Result<PassageWorsts<Span>, PositionError> {
+    Ok(PassageWorsts {
+        flesch_reading_ease: locate(worsts.flesch_reading_ease, index)?,
+        flesch_kincaid_grade: locate(worsts.flesch_kincaid_grade, index)?,
+        gunning_fog: locate(worsts.gunning_fog, index)?,
+        nominalization_ratio: locate(worsts.nominalization_ratio, index)?,
+    })
+}
+
+fn located_sentences(
+    worsts: SentenceWorsts<Range<usize>>,
+    index: &LineIndex<'_>,
+) -> Result<SentenceWorsts<Span>, PositionError> {
+    Ok(SentenceWorsts {
+        sentence_length: locate(worsts.sentence_length, index)?,
+        mean_dependency_distance: locate(worsts.mean_dependency_distance, index)?,
+        tree_depth: locate(worsts.tree_depth, index)?,
+        subordinate_clauses: locate(worsts.subordinate_clauses, index)?,
+        center_embedding: locate(worsts.center_embedding, index)?,
+    })
+}
+
+/// A worst value with its source range turned into positions.
+fn locate<T>(
+    worst: MetricWorst<T, Range<usize>>,
+    index: &LineIndex<'_>,
+) -> Result<MetricWorst<T, Span>, PositionError> {
+    let span = |range: Range<usize>| -> Result<Span, PositionError> {
+        Ok(Span {
+            start: index.position(range.start)?,
+            end: index.position(range.end)?,
+        })
+    };
+    Ok(match worst {
+        MetricWorst::Absent(absence) => MetricWorst::Absent(absence),
+        MetricWorst::NoCandidate => MetricWorst::NoCandidate,
+        MetricWorst::Found { value, at } => MetricWorst::Found {
+            value,
+            at: at.map(span).transpose()?,
+        },
+    })
 }
 
 /// The summary of one file: M1's line (`notes.md: 3 prose spans, 42 words`), then a table with a
@@ -164,13 +231,33 @@ mod tests {
     use proptest::prelude::*;
 
     /// The summary of a Markdown `source` analyzed without a parser.
+    // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+    #[allow(clippy::unwrap_used)]
     fn unparsed(source: &str) -> FileSummary {
         summarize(
             source,
             SourceFormat::Markdown,
             &analyze(source, SourceFormat::Markdown, &THRESHOLDS),
         )
+        .unwrap()
     }
+
+    /// Every passage metric's worst value absent, as in a file without sentences.
+    const NO_WORST_PASSAGES: PassageWorsts<Span> = PassageWorsts {
+        flesch_reading_ease: MetricWorst::Absent(Absence::NoSentences),
+        flesch_kincaid_grade: MetricWorst::Absent(Absence::NoSentences),
+        gunning_fog: MetricWorst::Absent(Absence::NoSentences),
+        nominalization_ratio: MetricWorst::Absent(Absence::NoWords),
+    };
+
+    /// Every sentence metric's worst value absent, as in an unparsed file without sentences.
+    const NO_WORST_SENTENCES: SentenceWorsts<Span> = SentenceWorsts {
+        sentence_length: MetricWorst::Absent(Absence::NoSentences),
+        mean_dependency_distance: MetricWorst::Absent(Absence::NoParse),
+        tree_depth: MetricWorst::Absent(Absence::NoParse),
+        subordinate_clauses: MetricWorst::Absent(Absence::NoParse),
+        center_embedding: MetricWorst::Absent(Absence::NoParse),
+    };
 
     fn nominal_paragraphs() -> impl Strategy<Value = String> {
         let word = prop::sample::select(vec![
@@ -334,6 +421,8 @@ mod tests {
             mean_dependency_distance: Err(Absence::NoParse),
             passive_voice: None,
             parsed_sentences: 0,
+            worst_passages: NO_WORST_PASSAGES,
+            worst_sentences: NO_WORST_SENTENCES,
         };
         assert_eq!(
             render(Path::new("notes.md"), &summary).lines().next(),
@@ -373,6 +462,8 @@ mod tests {
             mean_dependency_distance: Err(Absence::NoParse),
             passive_voice: None,
             parsed_sentences: 0,
+            worst_passages: NO_WORST_PASSAGES,
+            worst_sentences: NO_WORST_SENTENCES,
         };
         assert_eq!(
             render(Path::new("notes.md"), &summary),
@@ -494,15 +585,17 @@ mod tests {
     proptest! {
         /// Given paragraphs with nominalizations, markup and possessives, and their analysis
         /// with a parser
-        /// When the summary takes the parse
-        /// Then it keeps every surface field and takes the parse's mean dependency distance,
-        /// passives and nominalizations (P14)
+        /// When it is summarized with that analysis
+        /// Then it keeps every surface field of the unparsed summary and takes the parse's mean
+        /// dependency distance, passive voice, parsed sentences, nominalizations and worst
+        /// values, located in the source (M5 P14; M6 T6, T7)
         #[test]
         fn summarize_takes_the_parse_metrics(md in nominal_paragraphs()) {
             let surface = unparsed(&md);
             let file = parsed(&md);
-            let summary = summarize(&md, SourceFormat::Markdown, &file);
+            let summary = summarize(&md, SourceFormat::Markdown, &file).unwrap();
             let (voice, parsed_sentences) = passive_voice(&file);
+            let index = LineIndex::new(&md);
             prop_assert_eq!(summary, FileSummary {
                 spans: surface.spans,
                 words: surface.words,
@@ -512,6 +605,8 @@ mod tests {
                 mean_dependency_distance: file.mean_dependency_distance(),
                 passive_voice: voice,
                 parsed_sentences,
+                worst_passages: located_passages(passage_worsts(&file), &index).unwrap(),
+                worst_sentences: located_sentences(sentence_worsts(&file), &index).unwrap(),
             });
         }
     }
@@ -527,7 +622,8 @@ mod tests {
             crate::testing::NOMZ_TEXT,
             SourceFormat::Markdown,
             &parsed(crate::testing::NOMZ_TEXT),
-        );
+        )
+        .unwrap();
         assert_eq!(surface.nominalizations.nominalizations, 4);
         assert_eq!(summary.nominalizations.nominalizations, 3);
         assert!(summary.mean_dependency_distance.is_ok());
@@ -554,7 +650,7 @@ mod tests {
             &mut crate::testing::EveryTooLong,
         )
         .unwrap();
-        let summary = summarize(source, SourceFormat::Markdown, &file);
+        let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
         assert_eq!(summary.passive_voice, None);
         let rendered = render(Path::new("p.md"), &summary);
         assert_eq!(
@@ -579,7 +675,7 @@ mod tests {
                 &mut crate::testing::ProjectedRoots,
             )
             .unwrap();
-            let summary = summarize(source, SourceFormat::Markdown, &file);
+            let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
             let rendered = render(Path::new("go.md"), &summary);
             assert_eq!(
                 row(&rendered, "mean dependency distance"),
@@ -694,6 +790,163 @@ mod tests {
             assert_eq!(passive_voice(&too_long), (None, 0));
             let unparsed = analyze(PASSIVE_TEXT, format, &THRESHOLDS);
             assert_eq!(passive_voice(&unparsed), (None, 0));
+        }
+    }
+
+    mod located {
+        use super::THRESHOLDS;
+        use crate::analysis::{FileAnalysis, Thresholds, analyze};
+        use crate::diagnostic::{Diagnostic, diagnostics};
+        use crate::passage::{passage_bounds, passages};
+        use crate::position::Position;
+        use crate::prose::SourceFormat;
+        use crate::summary::{FileSummary, Span, summarize};
+        use crate::testing::markdown_document;
+        use crate::worst::{MetricWorst, passage_worsts, sentence_worsts};
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+        use std::ops::Range;
+
+        /// Every sentence flagged (no sentence has fewer than 1 word), so the i-th diagnostic is
+        /// the i-th sentence's.
+        const EVERY_SENTENCE: Thresholds = Thresholds {
+            max_sentence_len: 0,
+            ..THRESHOLDS
+        };
+
+        /// The location of a found worst value.
+        fn at<T, L: Clone>(worst: &MetricWorst<T, L>) -> Option<L> {
+            match worst {
+                MetricWorst::Found { at, .. } => at.clone(),
+                MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+            }
+        }
+
+        /// The source character at a 1-based line and column (columns in scalar values).
+        fn char_at(source: &str, p: Position) -> Option<char> {
+            source
+                .split('\n')
+                .nth(p.line() - 1)?
+                .chars()
+                .nth(p.column() - 1)
+        }
+
+        fn first_char(source: &str, range: &Range<usize>) -> Option<char> {
+            source[range.clone()].chars().next()
+        }
+
+        /// A document's analysis with every sentence flagged, its diagnostics and its summary.
+        fn measured(
+            d: &str,
+        ) -> Result<(FileAnalysis, Vec<Diagnostic>, FileSummary), TestCaseError> {
+            let fail = |e: crate::position::PositionError| TestCaseError::fail(e.to_string());
+            let file = analyze(d, SourceFormat::Markdown, &EVERY_SENTENCE);
+            let found = diagnostics(d, &file, &EVERY_SENTENCE).map_err(fail)?;
+            let summary = summarize(d, SourceFormat::Markdown, &file).map_err(fail)?;
+            prop_assert_eq!(found.len(), file.sentences.len());
+            Ok((file, found, summary))
+        }
+
+        /// P19 for sentence length: located at the diagnostic of the core's worst sentence.
+        fn sentence_law(d: &str) -> Result<(), TestCaseError> {
+            let (file, found, summary) = measured(d)?;
+            let located = at(&summary.worst_sentences.sentence_length);
+            let Some(range) = at(&sentence_worsts(&file).sentence_length) else {
+                prop_assert_eq!(located, None);
+                return Ok(());
+            };
+            let i = file.sentences.iter().position(|s| s.source_range == range);
+            let i = i.ok_or_else(|| TestCaseError::fail("the worst sentence is no sentence"))?;
+            let expected = Span {
+                start: found[i].start,
+                end: found[i].end,
+            };
+            prop_assert_eq!(located, Some(expected));
+            prop_assert_eq!(char_at(d, expected.start), first_char(d, &range));
+            Ok(())
+        }
+
+        /// P19 for the passage metrics: each located from its first sentence's diagnostic start
+        /// to its last sentence's diagnostic end.
+        fn passage_law(d: &str) -> Result<(), TestCaseError> {
+            let (file, found, summary) = measured(d)?;
+            let words: Vec<usize> = file.sentences.iter().map(|s| s.counts.words).collect();
+            let bounds = passage_bounds(&words);
+            let all = passages(&file.sentences);
+            let (core, got) = (passage_worsts(&file), summary.worst_passages);
+            for (name, range, located) in [
+                (
+                    "FRE",
+                    at(&core.flesch_reading_ease),
+                    at(&got.flesch_reading_ease),
+                ),
+                (
+                    "FKGL",
+                    at(&core.flesch_kincaid_grade),
+                    at(&got.flesch_kincaid_grade),
+                ),
+                ("Fog", at(&core.gunning_fog), at(&got.gunning_fog)),
+                (
+                    "ratio",
+                    at(&core.nominalization_ratio),
+                    at(&got.nominalization_ratio),
+                ),
+            ] {
+                let Some(range) = range else {
+                    prop_assert_eq!(located, None, "{}", name);
+                    continue;
+                };
+                let k = all.iter().position(|p| p.source_range == range);
+                let r = bounds[k.ok_or_else(|| TestCaseError::fail("no passage"))?].clone();
+                let expected = Span {
+                    start: found[r.start].start,
+                    end: found[r.end - 1].end,
+                };
+                prop_assert_eq!(located, Some(expected), "{}", name);
+                let first = first_char(d, &file.sentences[r.start].source_range);
+                prop_assert_eq!(char_at(d, expected.start), first, "{}", name);
+            }
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a Markdown document with every sentence flagged
+            /// When it is summarized
+            /// Then the worst sentence length is located where that sentence's diagnostic is,
+            /// and each worst passage from its first sentence's start to its last sentence's
+            /// end; the source character at the start is that sentence's first (P19)
+            #[test]
+            fn worst_values_are_located_where_their_sentences_diagnostics_are(d in markdown_document()) {
+                sentence_law(&d)?;
+                passage_law(&d)?;
+            }
+        }
+
+        fn line_column(p: Position) -> (usize, usize) {
+            (p.line(), p.column())
+        }
+
+        /// Given `long.md` (one passage: its three sentences from 3:1 to 5:22)
+        /// When it is summarized
+        /// Then FRE, FKGL and Fog are located from 3:1 to 5:22, sentence length starts at 3:20,
+        /// and the ratio of 0 has no location (W3)
+        #[test]
+        fn the_long_fixtures_worst_values_are_located() {
+            let source = include_str!("../tests/fixtures/long.md");
+            let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
+            let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+            let w = summary.worst_passages;
+            for located in [
+                at(&w.flesch_reading_ease),
+                at(&w.flesch_kincaid_grade),
+                at(&w.gunning_fog),
+            ] {
+                let span = located.map(|s| (line_column(s.start), line_column(s.end)));
+                assert_eq!(span, Some(((3, 1), (5, 22))));
+            }
+            assert_eq!(at(&w.nominalization_ratio), None);
+            let length = at(&summary.worst_sentences.sentence_length);
+            assert_eq!(length.map(|s| line_column(s.start)), Some((3, 20)));
         }
     }
 }

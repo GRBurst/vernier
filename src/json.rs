@@ -155,7 +155,7 @@ mod tests {
     fn measured(source: &str, t: &Thresholds) -> (FileSummary, Vec<Diagnostic>) {
         let file = analyze(source, SourceFormat::Markdown, t);
         (
-            summarize(source, SourceFormat::Markdown, &file),
+            summarize(source, SourceFormat::Markdown, &file).unwrap(),
             diagnostics(source, &file, t).unwrap(),
         )
     }
@@ -211,7 +211,7 @@ mod tests {
             &mut crate::testing::EveryTooLong,
         )
         .unwrap();
-        let summary = summarize(source, SourceFormat::Markdown, &file);
+        let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
         let value = parsed(&[FileReport {
             path: "p.md".to_owned(),
             summary: &summary,
