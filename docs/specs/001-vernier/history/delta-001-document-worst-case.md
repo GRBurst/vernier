@@ -28,11 +28,12 @@ From [measurements/document-aggregates.md](../measurements/document-aggregates.m
   | Fog | 0.523 / 0.859 | 0.531 / 0.942 | [−0.003, +0.019] | [+0.054, +0.118] |
   | nominalization ratio | 0.376 / 0.519 | 0.453 / 0.681 | [+0.064, +0.090] | [+0.116, +0.215] |
 
-  Paragraphs are the weakest unit for every metric (FKGL ρ 0.438). A passage spans a median 7 sentences and 108 words; 8 of the 56 files hold fewer than 100 words and are one passage.
+  Worst paragraphs rank below the worst passages on all four metrics on both criteria (FKGL ρ 0.438 against 0.541, OneStop accuracy 0.848 against 0.945) and, for FKGL and Fog, below the worst sentences; they are not the weakest everywhere: for FRE and the nominalization ratio their OneStop accuracy (0.795, 0.565) is above the worst sentences' (0.750, 0.519). A passage spans a median 7 sentences and 108 words; 8 of the 56 files hold fewer than 100 words and are one passage.
   Sentence length, MDD, tree depth, subordinate clauses and center-embedding are defined per sentence and are `check`'s rules; they stay on sentences.
 - **Floor.** A passage holds at least 100 words, so a one-word label (the worst sentence in up to 13 of 56 files without a floor) cannot be a worst value; the audits' `**Severity:** … **Tags:** …` paragraph is diluted, not removed: deleting it moves the worst passage's nominalization ratio by at most 0.028 (median 0.009) and its FKGL by at most 0.12. No floor is needed: sentence length needs none (a short sentence cannot be the longest), and a sentence of at most 3 content tokens has MDD ≤ 2.0 and depth ≤ 2, below the default limits.
 - **Aggregate.** The whole-file value orders texts by human difficulty best for every metric (FKGL OneStop accuracy: whole file 0.981, worst passage 0.945, worst sentence 0.886), so it stays beside the worst; the worst is the one value that names a place to fix, and it is what `check` judges.
   The 90th percentile is free of file length (ρ with the number of sentences 0.03, the worst sentence's 0.43) but equals the worst in 25 (sentences of ≥ 8 words) to 30 (passages) of the 56 files, so it is a choice, not a fixed column.
+  That evidence was measured on p90 over sentences of 8 words or more (its ρ with n, and its OneStop gain over the worst sentence); p90 over overlapping passages, which `--aggregate p90` takes for FRE, FKGL, Fog and the nominalization ratio, was measured only for how often it equals the worst, not for its length dependence or its validity.
   The sentence mean and the whole-file value are nearly one number (Spearman across texts 0.95–0.99 on CLEAR and OneStop), so there is no `mean`.
 - **Passive voice** (300 parsed CLEAR excerpts, 2968 sentences): the worst sentence's passive count is 0, 1 or 2 in 283 of 300 excerpts; the share of sentences with a passive tracks difficulty best (ρ 0.374 [0.266, 0.478]), above the file count (Δρ +0.081 [+0.041, +0.124]) and the worst sentence's count (Δρ +0.118 [+0.062, +0.172]), and is free of length (ρ with words −0.020).
 - **`check`'s verdict line.** On the repository, `check` flags 408 sentences in 47 of 56 files, a median of 3 per file and up to 79; 22 files have 5 or more. One line per file with the worst value of each broken rule states the verdict the exit code already carries.
@@ -53,7 +54,7 @@ The user's answers of 2026-12-08, delegated to the evidence report, and the choi
 | 1 | A selectable aggregate | `analyze --aggregate worst\|p90`, default `worst`; no `mean` | M7 criteria 1, 2, 9; Non-Goal on a mean |
 | 3 | A fixed 90th-percentile column | No; p90 only through the flag | M7 criterion 2; Non-Goal on a fixed percentile column |
 | 2 | `check` names each file's worst value per broken rule | Yes, in the `text` format only, after the file's diagnostics | M7 criteria 6, 8; Non-Goal on `compact` |
-| 5 | A worst value over all files of a run | Yes: a run block in `analyze` (text, JSON) and a last run line in `check`'s text | Definitions *Run metrics*; M7 criteria 3, 4, 5, 7, 8 |
+| 5 | A worst value over all files of a run | Yes: a run block in `analyze` (text, JSON) and a last run line in `check`'s text | Definitions *Run metrics*; M7 criteria 3, 4, 5, 7, 8, 10 |
 
 Choices made in drafting, confirmed by the coordinator on 2026-12-08:
 
@@ -76,7 +77,7 @@ Choices made in drafting, confirmed by the coordinator on 2026-12-08:
 
 - **Passage:** a run of consecutive sentences of one file; its words are the sum of its sentences' words (M2's count).
   From each sentence where the file's sentences from it to the end hold at least 100 words, the shortest run starting with that sentence that holds at least 100 words is a passage; a sentence where they hold fewer starts none.
-  WHEN no passage so made ends with the file's last sentence, the shortest run that ends with the last sentence and holds at least 100 words is a passage too (it starts where the last passage so made starts), so every sentence lies in a passage.
+  WHEN the file's sentences hold at least 100 words and no passage so made ends with the file's last sentence, the shortest run that ends with the last sentence and holds at least 100 words is a passage too (it starts where the last passage so made starts), so every sentence lies in a passage.
   A file whose sentences hold fewer than 100 words in total has one passage, all its sentences; a file without a sentence has none.
   Passages cross paragraph, list and heading boundaries, never files; they are ordered by their first sentence, then by their last.
   A passage's position is its first sentence's first character; its source range runs from there to just past its last sentence's last character.
@@ -113,8 +114,38 @@ Choices made in drafting, confirmed by the coordinator on 2026-12-08:
   | passive voice | `passives`, and beside it in `metrics` the counts `sentences_with_passive` (absent when `passives` is) and `parsed_sentences` (never absent) | count | the passive constructions in the file, with the parsed sentences that hold at least one among all parsed sentences (no sentence was parsed, `no parse`) | — |
 
   "No sentence was parsed": no `--model-path`, the file has no sentence, or every sentence too long for the model.
-- **Run metrics:** the metrics of all files a run reports (those with a table, or with an object in the JSON `files`), in the order given.
-  Each count is the sum of the files' counts; each passage or sentence metric's worst or p90 value is taken over the candidates of all those files together (a passage never crosses files), and its position carries its unit's file path; each whole-run value is the whole-file formula over the files' summed counts (MDD: the summed distances over the summed content dependencies of all parsed sentences), absent under the conditions of *File metrics* taken over the run.
+- **Run metrics:** the metrics of the *files a run reports*, in the order given: the files that were read and in which no sentence failed to be parsed or located (M5 Implementation Details), whatever the format and whether or not a file has a diagnostic; in `analyze` each has a table, and in the JSON `files` an object.
+  A count that is never absent is the sum of the files' counts; a count that can be absent (`passives`, `sentences_with_passive`) is the sum over the files where it is present, and is absent (`no parse`) only when it is absent in every reported file, that is, when no sentence of the run was parsed.
+  Each passage or sentence metric's worst or p90 value is taken over the candidates of all those files together (a passage never crosses files), and its position carries its unit's file path; each whole-run value is the whole-file formula over the files' summed counts (MDD: the summed distances over the summed content dependencies of all parsed sentences).
+  Each run worst, p90 and whole-run value is absent with its reason, or `none`, under the conditions of *File metrics* taken over the run (for example `no sentences` when no file has a sentence, `none` for center-embedding when sentences were parsed but none has one).
+
+### Intro example (before "**Scope:**") — the example and the sentence after it (replaced in full)
+
+Example (M5, M7), with a model:
+
+```text
+$ vernier check --model-path models/roberta-base-english-ud-goeswith-onnx docs/architecture.md
+warning[CognitiveOverload]: Sentence exceeds human working-memory capacity
+  --> docs/architecture.md:42:1
+   |
+42 | The proposal, which the executive committee rejected after extensive deliberation, caused significant delays.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = metrics:
+     - words: 13 (max 25)
+     - mean dependency distance: 2.67 (max 3.00)
+     - tree depth: 4 edges (max 5)
+     - subordinate clauses: 1 (max 2)
+     - center-embedding: subject "proposal" separated from verb "caused" by 8 words (CenterEmbedding)
+   = help: Move the clause between the subject and its verb after the verb, or make it a sentence of its own.
+
+docs/architecture.md: worst center-embedding 8 at 42:1
+
+$ echo $?
+1
+```
+
+This is the output of this command, run on a file `docs/architecture.md` whose line 42 is the M3a example sentence, with the tested model (M3b) in `models/roberta-base-english-ud-goeswith-onnx`: the diagnostic is verbatim from 2026-09-30, the line after it is M7 criterion 6's; M7's commit re-runs the command and replaces this sentence by "This is the verbatim output of this command (<date of that run>), run on …".
 
 ### Provenance — one entry added, after the entry "Clarified and approved by the user on 2026-09-30"
 
@@ -142,7 +173,7 @@ At fold-back, two references move to the criteria that now carry the text; the c
 
 - THE `analyze` command SHALL NOT print a table row per sentence (BACKLOG 12).
 - THE `check` command SHALL NOT gain rules on surface scores; it keeps its five rules.
-- THE tool SHALL NOT take the worst or 90th-percentile FRE, FKGL, Fog or nominalization ratio over a single sentence or a paragraph; their unit is the passage (Definitions).
+- THE tool SHALL NOT use the sentence or the paragraph as the unit of the worst or 90th-percentile FRE, FKGL, Fog or nominalization ratio; their unit is the passage (Definitions), which may be one sentence.
 - THE tool SHALL NOT offer a mean aggregate; the whole-file value stands for a file's average, from which the sentence mean barely differs.
 - THE tool SHALL NOT print a fixed percentile column; the 90th percentile is shown only through `analyze --aggregate p90`.
 - THE tool SHALL NOT report the passive count of a file's worst sentence or passage; passive voice stays the file's count, with the parsed sentences that hold one.
@@ -152,7 +183,7 @@ At fold-back, two references move to the criteria that now carry the text; the c
 
 In the fold-back commit, besides the blocks above and M6 and M7 below:
 
-- README: `schema_version 1` becomes 2, and its `analyze` example shows the four-column table.
+- The README changes with the milestone that ships them (M6, M7 Implementation Details), not at fold-back.
 - BACKLOG item 11 is marked resolved by this delta.
 - This delta's `**Status:**` becomes `FOLDED`, and `<date>` in the Provenance entry the date of the user's approval.
 
@@ -165,7 +196,7 @@ Report the value and position of each file's worst passage or sentence of every 
 
 **Acceptance Criteria:**
 
-- [ ] THE engine SHALL split each file's sentences into passages (Definitions, *Passage*) such that: from every sentence where the file's sentences from it to the end hold at least 100 words, exactly one passage starts that holds at least 100 words and fewer without its last sentence, and no other sentence starts such a passage; WHEN none of these ends with the file's last sentence, one more passage SHALL end with it, holding at least 100 words and fewer without its first sentence; every sentence SHALL lie in at least one passage; a file whose sentences hold fewer than 100 words SHALL have exactly one passage, all its sentences, and a file without a sentence none (property tests over generated word counts).
+- [ ] THE engine SHALL split each file's sentences into passages (Definitions, *Passage*) such that: from every sentence where the file's sentences from it to the end hold at least 100 words, exactly one passage starts that holds at least 100 words and fewer without its last sentence, and no other sentence starts such a passage; WHEN the file's sentences hold at least 100 words and none of these ends with the file's last sentence, one more passage SHALL end with it, holding at least 100 words and fewer without its first sentence; every sentence SHALL lie in at least one passage; a file whose sentences hold fewer than 100 words SHALL have exactly one passage, all its sentences, and a file without a sentence none (property tests over generated word counts).
 - [ ] THE engine SHALL return, for a file's units and a metric (Definitions, *Unit and candidates of a metric*), the worst value over its candidates and the source range of its worst unit, or none when there is no candidate (for center-embedding too); and no source range when the worst value is 0 for subordinate clauses or the nominalization ratio.
 - [ ] THE worst value SHALL be at least as hard as every candidate's value and equal one of them; the worst of two concatenated candidate lists SHALL be the worse of their two worsts, the first list's on a tie, none being the identity (property tests).
 - [ ] THE worst FRE, FKGL and Fog of a file SHALL be M2's scores of the counts of their passage, and its worst nominalization ratio that passage's nominalizations over its words; WHEN a file's sentences hold fewer than 100 words, these SHALL equal the file's whole-file values, at the position of its first sentence (a ratio of 0 at none).
@@ -237,7 +268,8 @@ Report the value and position of each file's worst passage or sentence of every 
 
 - A fold over a file's units into a per-metric `Worst { value, source_range }` with a total order per metric (FRE ascending, all others descending; a tie keeps the first): a monoid over `Option<Worst>` (none the identity), so the property test of criterion 3 states associativity, identity and the tie rule.
 - Passages from the sentences' word counts with two pointers (each passage's end never moves back), their counts as sums of `SurfaceCounts` and `NominalizationCount`, which both implement `Add`.
-- `summary.rs` gains the four-column table; `json.rs` the `schema_version` 2 shape (`average_sentence_length` becomes `sentence_length.whole_file`; `tree_depth`, `subordinate_clauses`, `center_embedding`, `sentences_with_passive` and `parsed_sentences` are new keys); `check`'s output is unchanged in M6.
+- `summary.rs` gains the four-column table; `json.rs` the `schema_version` 2 shape (`average_sentence_length` becomes `sentence_length.whole_file`; `tree_depth`, `subordinate_clauses`, `center_embedding`, `sentences_with_passive` and `parsed_sentences` are new keys); `check`'s text and compact output are unchanged in M6.
+- README, in this commit: `schema_version 1` becomes 2 and the comment of the `analyze` line names the columns `worst`, `at` and `whole file`.
 - Illustration, `tests/fixtures/long.md` in JSON: `"flesch_kincaid_grade": {"worst": 6.122702702702707, "line": 3, "column": 1, "end_line": 5, "end_column": 22, "whole_file": 6.122702702702707}`.
 - The tests that state the two superseded M5 criteria are rewritten to M6 criteria 7 and 8, as the delta's change, not to make code pass (A2): in `tests/cli.rs` `schema_version` 1 and the `metric`/`value` table rows; the `json.rs` and `summary.rs` unit tests of the old shapes.
 
@@ -250,11 +282,11 @@ Let `analyze` show the 90th percentile in place of the worst value, report the w
 
 - [ ] THE engine SHALL return, for a metric's candidates, their 90th percentile (Definitions, *Worst unit and 90th percentile of a metric*) and the source range of the first candidate with that value, or none when there is no candidate, and no source range when the value is 0 for subordinate clauses or the nominalization ratio; the p90 SHALL equal one candidate's value, SHALL be no harder than the worst, SHALL equal the worst when there are at most 9 candidates (Flesch Reading Ease: at most 10), and with n candidates and its rank r (⌈9n/10⌉; Flesch Reading Ease ⌈n/10⌉) at least r candidates SHALL have a value no higher than it and fewer than r a value below it (property tests).
 - [ ] THE `analyze` command SHALL accept `--aggregate worst|p90` (default `worst`, which `vernier analyze --help` shows with the values); WHEN `--aggregate p90` is given, M6 criteria 4 to 8 and criteria 4 and 5 below SHALL hold for the p90 value and its unit in place of the worst value and the worst unit, with `p90` in place of `worst` as the table header and as the JSON key, while counts, whole-file and whole-run values stay as they are; and THE `check` command SHALL refuse `--aggregate` as a usage error (M5 criterion 2).
-- [ ] THE run's worst value of a metric SHALL equal the fold of the reported files' worst values in the order the files were given (the harder wins, the earlier file on a tie, none the identity) and the worst over the candidates of all those files together, its position that unit's file path with its line and column; THE run's p90 SHALL be the p90 over the candidates of all those files together; each whole-run value SHALL be the whole-file formula over the files' summed counts, and each run count the sum of the files' counts (property tests over generated runs).
+- [ ] THE run's worst value of a metric SHALL equal the fold of the reported files' worst values in the order the files were given (the harder wins, the earlier file on a tie, none the identity) and the worst over the candidates of all those files together, its position that unit's file path with its line and column; THE run's p90 SHALL be the p90 over the candidates of all those files together; each whole-run value SHALL be the whole-file formula over the files' summed counts, and each run count the sum of the files' counts, a count that can be absent (`passives`, `sentences_with_passive`) the sum over the files where it is present, absent (`no parse`) only when absent in every file (property tests over generated runs, which include files without a sentence and, with a model, files whose every sentence is too long for it).
 - [ ] THE JSON document of M6 criterion 7 SHALL also hold `aggregate` (`worst`, or `p90` under `analyze --aggregate p90`) and `run`, with `schema_version` still 2: `run` SHALL be `null` when fewer than two files are reported, and otherwise an object with `files` (the number of files reported) and `metrics`, shaped as a file's `metrics` over the run metrics (Definitions, *Run metrics*), with `whole_run` in place of `whole_file` and with `path` (the file of the unit, `null` when there is no position) beside `line` and `column`.
 - [ ] WHEN the `analyze` command reports two or more files in the `text` or `compact` format, THE command SHALL print after the last file's table a run block: the line `run: <N> files, <P> prose spans, <W> words` (the files reported and the sums of their M1 counts), then a table in the form of M6 criterion 8 with the header `metric`, `worst`, `at`, `whole run` and the same rows: each count's sum under `whole run`, and for each passage or sentence metric its run value (Definitions, *Run metrics*), `PATH:LINE:COL` of its unit under `at` (`-` when it has none) and its whole-run value under `whole run`; WHEN it reports one file, it SHALL print no run block.
 - [ ] WHEN the `check` command prints at least one diagnostic for a file in the `text` format, THE command SHALL print after that file's last diagnostic one line: the file's path as its diagnostics show it, `: `, and one part per rule the file breaks (a rule is broken when at least one of its sentences carries the rule's flag), joined with `; `, in the order sentence length (`LongSentence`), mean dependency distance (`HighMdd`), tree depth (`DeepTree`), subordinate clauses (`ClauseOverload`), center-embedding (`CenterEmbedding`); a part SHALL read `worst <label> <value> at <LINE:COL> (max <maximum>)`, with the metric's table label, the file's worst value of that metric formatted as in M6 criterion 8, its worst sentence's position, and the rule's maximum formatted as in the diagnostic, and for center-embedding, which has no maximum, without the parenthesis: `tests/fixtures/long.md: worst sentence length 30 at 3:20 (max 25)`. The line SHALL be followed by an empty line, as each diagnostic is; a file without a diagnostic SHALL get no line; and each part's value and position SHALL equal `analyze`'s worst value and position of that metric for the same file (property test).
-- [ ] WHEN the `check` command reports two or more files in the `text` format and prints at least one file line (criterion 6), THE command SHALL end its output with one line `run: ` followed by one part per rule that some reported file breaks, in the order and form of criterion 6, with the run's worst value of the metric (Definitions, *Run metrics*) and its position as `PATH:LINE:COL`: `run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 25)`; this line SHALL be the output's last.
+- [ ] WHEN the `check` command reports two or more files (Definitions, *Run metrics*; files without a diagnostic count) in the `text` format and prints at least one file line (criterion 6), THE command SHALL end its output with one line `run: ` followed by one part per rule that some reported file breaks, in the order and form of criterion 6, with the run's worst value of the metric (Definitions, *Run metrics*) and its position as `PATH:LINE:COL`: `run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 25)`; this line SHALL be the output's last.
 - [ ] WHEN `tests/fixtures/long.md` and `tests/fixtures/passages.md` are analyzed in that order without a model, THE `analyze` command SHALL print exactly the lines of M6 criteria 9 and 10, followed by:
 
   ```text
@@ -297,10 +329,19 @@ Let `analyze` show the 90th percentile in place of the worst value, report the w
   ```
 
   (5 passages, so the p90 of the passage metrics is their worst; 15 sentences, so sentence length's p90 is the 14th smallest, 11 words, at its first sentence of 11 words).
+- [ ] WHEN `tests/fixtures/long.md` (flagged) and `tests/fixtures/nominal.md` (one sentence of 14 words, so without a diagnostic) are checked in that order without a model, THE `check` command SHALL exit 1 and print M5's diagnostic for long.md, then the lines below, and nothing for nominal.md, which is a reported file with no diagnostic and so counts toward the two files of criterion 7 (the run line is printed, after an empty line, and is the output's last line, with no empty line after it); stderr SHALL hold M3b criterion 5's notice:
+
+  ```text
+  tests/fixtures/long.md: worst sentence length 30 at 3:20 (max 25)
+
+  run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 25)
+  ```
 
 **Implementation Details:**
 
 - The p90 rank in integers, `(9 * n + 9) / 10` and for FRE `(n + 9) / 10`, over values sorted with `f64::total_cmp`; a run's p90 is not a fold of the files' p90s, so it keeps every candidate's value with its file and range.
 - The run's worst is M6's fold over the files' worsts, with the file's path beside the range; the whole-run values from the files' summed counts.
 - `summary.rs` gains the run block, `json.rs` the keys `aggregate` and `run`, `check`'s text the file and run lines after its unchanged diagnostics, `cli.rs` the option `--aggregate` on `analyze` only.
+- README, in this commit: the `analyze` line gains `--aggregate worst|p90`, the run block and `check`'s file and run lines are named.
+- The intro example of spec.md (MODIFIED above) is re-run with the tested model on a file whose line 42 is M3a's example sentence; its output must equal the example, and the date after "verbatim output" becomes that of the run.
 - Tests that assert the whole output of an `analyze` run of several files, such as `analyze_prints_span_and_word_counts_per_file` in `tests/cli.rs`, are rewritten for the run block, as the delta's change, not to make code pass (A2).
