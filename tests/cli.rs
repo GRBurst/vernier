@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use clap::Parser;
+use vernier::analysis::{Thresholds, analyze};
 use vernier::cli::Cli;
 use vernier::prose::SourceFormat;
 use vernier::summary::{FileSummary, render, summarize};
@@ -12,6 +13,20 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
+}
+
+/// `analyze`'s default thresholds; a summary does not depend on them.
+const THRESHOLDS: Thresholds = Thresholds {
+    max_sentence_len: 25,
+    max_mdd: 3.0,
+    max_tree_depth: 5,
+    max_clauses: 2,
+};
+
+/// The library's summary of `source`, read from `path`, analyzed without a parser.
+fn unparsed_summary(path: &Path, source: &str) -> FileSummary {
+    let format = SourceFormat::from_path(path);
+    summarize(source, format, &analyze(source, format, &THRESHOLDS))
 }
 
 fn missing() -> PathBuf {
@@ -33,7 +48,7 @@ fn vernier(args: &[&str], files: &[&Path]) -> Output {
 #[allow(clippy::unwrap_used)]
 fn expected_line(path: &Path) -> String {
     let source = std::fs::read_to_string(path).unwrap();
-    render(path, &summarize(&source, SourceFormat::from_path(path)))
+    render(path, &unparsed_summary(path, &source))
 }
 
 /// The library's summary of a file.
@@ -41,7 +56,7 @@ fn expected_line(path: &Path) -> String {
 #[allow(clippy::unwrap_used)]
 fn library_summary(path: &Path) -> FileSummary {
     let source = std::fs::read_to_string(path).unwrap();
-    summarize(&source, SourceFormat::from_path(path))
+    unparsed_summary(path, &source)
 }
 
 /// The value in the table row of `name` among `lines`, if the row is there.

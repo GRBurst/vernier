@@ -17,7 +17,7 @@ use vernier::json::{self, FileReport};
 use vernier::onnx::OnnxParser;
 use vernier::position::{LineIndex, Position, PositionError};
 use vernier::prose::SourceFormat;
-use vernier::summary::{FileSummary, render, summarize, with_parse};
+use vernier::summary::{FileSummary, render, summarize};
 
 /// Exit code when every file was reported and, for `check`, no sentence was flagged.
 const EXIT_CLEAN: u8 = 0;
@@ -280,16 +280,12 @@ fn examine<P: SentenceParser>(
         max_clauses: args.max_clauses,
     };
     let format = SourceFormat::from_path(path);
-    let surface = summarize(source, format);
-    let (analysis, summary) = match parser {
-        None => (analysis::analyze(source, format, &thresholds), surface),
-        Some(parser) => {
-            let file = analysis::analyze_parsed(source, format, &thresholds, parser)
-                .map_err(ExamineError::Parse)?;
-            let summary = with_parse(surface, &file);
-            (file, summary)
-        }
+    let analysis = match parser {
+        None => analysis::analyze(source, format, &thresholds),
+        Some(parser) => analysis::analyze_parsed(source, format, &thresholds, parser)
+            .map_err(ExamineError::Parse)?,
     };
+    let summary = summarize(source, format, &analysis);
     let diagnostics =
         diagnostic::diagnostics(source, &analysis, &thresholds).map_err(ExamineError::Locate)?;
     Ok(Report {

@@ -4,11 +4,11 @@
 
 use std::path::Path;
 
-use crate::analysis::{Absence, FileAnalysis, file_nominalizations, surface_counts};
+use crate::analysis::{Absence, FileAnalysis};
 use crate::block::Block;
 use crate::nominalization::NominalizationCount;
 use crate::prose::{SourceFormat, blocks, prose};
-use crate::readability::{Readability, SurfaceCounts, readability};
+use crate::readability::{Readability, SurfaceCounts};
 use crate::words::count_words;
 
 /// How much prose one file holds, and how readable it is.
@@ -40,32 +40,21 @@ pub const METRICS: [&str; 10] = [
 ];
 
 /// Counts the prose spans of `source` and the words of its block prose (so inline markup inside a
-/// word splits no word), and scores its sentences.
-pub fn summarize(source: &str, format: SourceFormat) -> FileSummary {
-    let counts = surface_counts(source, format);
+/// word splits no word), and takes the counts, scores, nominalizations, mean dependency distance
+/// and passives from `file`, the analysis of `source` read as `format` (with or without a parse;
+/// this adds no parse).
+pub fn summarize(source: &str, format: SourceFormat, file: &FileAnalysis) -> FileSummary {
     FileSummary {
         spans: prose(source, format).len(),
         words: blocks(source, format)
             .iter()
             .map(|spans| count_words(Block::from_spans(spans).text()))
             .sum(),
-        counts,
-        readability: readability(counts),
-        nominalizations: file_nominalizations(source, format),
-        mean_dependency_distance: Err(Absence::NoParse),
-        passives: None,
-    }
-}
-
-/// `summary` with the metrics of one parse of the file: the mean dependency distance, the
-/// passives and the nominalizations (`NOUN` tokens) of `file`, analyzed with a parser. The
-/// sentences are parsed once, for `file`; this adds no parse.
-pub fn with_parse(summary: FileSummary, file: &FileAnalysis) -> FileSummary {
-    FileSummary {
+        counts: file.totals,
+        readability: file.readability,
+        nominalizations: file.nominalizations,
         mean_dependency_distance: file.mean_dependency_distance(),
         passives: file.passives,
-        nominalizations: file.nominalizations,
-        ..summary
     }
 }
 
@@ -145,7 +134,18 @@ fn render_nominalizations(n: NominalizationCount) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::{analyze, surface_counts};
+    use crate::readability::readability;
     use proptest::prelude::*;
+
+    /// The summary of a Markdown `source` analyzed without a parser.
+    fn unparsed(source: &str) -> FileSummary {
+        summarize(
+            source,
+            SourceFormat::Markdown,
+            &analyze(source, SourceFormat::Markdown, &THRESHOLDS),
+        )
+    }
 
     fn nominal_paragraphs() -> impl Strategy<Value = String> {
         let word = prop::sample::select(vec![
@@ -178,7 +178,7 @@ mod tests {
                 spans.len(),
                 spans.iter().map(|s| count_words(s.text())).sum::<usize>(),
             );
-            let summary = summarize(&md, SourceFormat::Markdown);
+            let summary = unparsed(&md);
             prop_assert_eq!((summary.spans, summary.words), (expected_spans, expected_words));
             prop_assert_eq!(expected_words, count_words(&md));
         }
@@ -189,7 +189,7 @@ mod tests {
         /// and its scores are computed from those counts
         #[test]
         fn scores_the_summed_sentence_counts(md in paragraphs()) {
-            let summary = summarize(&md, SourceFormat::Markdown);
+            let summary = unparsed(&md);
             prop_assert_eq!(summary.counts, surface_counts(&md, SourceFormat::Markdown));
             prop_assert_eq!(summary.counts.words, summary.words);
             prop_assert_eq!(summary.readability, readability(summary.counts));
@@ -200,7 +200,7 @@ mod tests {
         /// Then its nominalization count is the file's count from `analyze`, over the file's words
         #[test]
         fn nominalizations_are_the_analyzed_files(md in nominal_paragraphs()) {
-            let summary = summarize(&md, SourceFormat::Markdown);
+            let summary = unparsed(&md);
             let thresholds = crate::analysis::Thresholds { max_sentence_len: 25, max_mdd: 3.0, max_tree_depth: 5, max_clauses: 2 };
             let file = crate::analysis::analyze(&md, SourceFormat::Markdown, &thresholds);
             prop_assert_eq!(summary.nominalizations, file.nominalizations);
@@ -214,8 +214,8 @@ mod tests {
         fn code_and_headings_add_no_words(md in paragraphs()) {
             let more = format!("# Title words\n\n{md}\n\n```\nlet code = words;\n```\n");
             prop_assert_eq!(
-                summarize(&more, SourceFormat::Markdown).words,
-                summarize(&md, SourceFormat::Markdown).words
+                unparsed(&more).words,
+                unparsed(&md).words
             );
         }
 
@@ -227,8 +227,8 @@ mod tests {
             let emphasize = |para: &str| para.split(' ').map(|w| format!("*{w}*")).collect::<Vec<_>>().join(" ");
             let emphasized = md.split("\n\n").map(emphasize).collect::<Vec<_>>().join("\n\n");
             prop_assert_eq!(
-                summarize(&emphasized, SourceFormat::Markdown).words,
-                summarize(&md, SourceFormat::Markdown).words
+                unparsed(&emphasized).words,
+                unparsed(&md).words
             );
         }
     }
@@ -273,7 +273,7 @@ mod tests {
         /// Then they have the same word count, and it equals the sentences' summed words
         #[test]
         fn inline_markup_changes_no_word_count((marked, stripped) in marked_and_stripped()) {
-            let (m, s) = (summarize(&marked, SourceFormat::Markdown), summarize(&stripped, SourceFormat::Markdown));
+            let (m, s) = (unparsed(&marked), unparsed(&stripped));
             prop_assert_eq!(m.words, s.words, "{:?}", marked);
             prop_assert_eq!(m.words, m.counts.words, "{:?}", marked);
         }
@@ -291,7 +291,7 @@ mod tests {
         let stripped = "The proposal, which the executive committee rejected after extensive \
                         deliberation, caused unbelievable delays.\n\nA second paragraph with \
                         emphasis here.\n";
-        let words = |md: &str| summarize(md, SourceFormat::Markdown).words;
+        let words = |md: &str| unparsed(md).words;
         assert_eq!((words(marked), words(stripped)), (19, 19));
     }
 
@@ -369,10 +369,7 @@ mod tests {
     /// Then the counts are 0 and each score row says the scores are absent
     #[test]
     fn renders_absent_metrics() {
-        let rendered = render(
-            Path::new("h.md"),
-            &summarize("# Only a heading\n", SourceFormat::Markdown),
-        );
+        let rendered = render(Path::new("h.md"), &unparsed("# Only a heading\n"));
         assert_eq!(
             rendered.lines().next(),
             Some("h.md: 0 prose spans, 0 words")
@@ -410,7 +407,7 @@ mod tests {
     #[test]
     fn empty_file_has_no_nominalization_ratio() {
         for source in ["", "# Only a heading\n"] {
-            let summary = summarize(source, SourceFormat::Markdown);
+            let summary = unparsed(source);
             assert_eq!(summary.nominalizations.ratio(), None, "{source:?}");
             let rendered = render(Path::new("e.md"), &summary);
             assert_eq!(
@@ -474,15 +471,18 @@ mod tests {
         /// Then it keeps every surface field and takes the parse's mean dependency distance,
         /// passives and nominalizations (P14)
         #[test]
-        fn with_parse_takes_the_parse_metrics(md in nominal_paragraphs()) {
-            let surface = summarize(&md, SourceFormat::Markdown);
+        fn summarize_takes_the_parse_metrics(md in nominal_paragraphs()) {
+            let surface = unparsed(&md);
             let file = parsed(&md);
-            let summary = with_parse(surface, &file);
+            let summary = summarize(&md, SourceFormat::Markdown, &file);
             prop_assert_eq!(summary, FileSummary {
+                spans: surface.spans,
+                words: surface.words,
+                counts: surface.counts,
+                readability: surface.readability,
+                nominalizations: file.nominalizations,
                 mean_dependency_distance: file.mean_dependency_distance(),
                 passives: file.passives,
-                nominalizations: file.nominalizations,
-                ..surface
             });
         }
     }
@@ -493,8 +493,12 @@ mod tests {
     /// Then the summary counts 3, and the parse's distance and passives are present
     #[test]
     fn with_parse_counts_the_parsed_nominalizations() {
-        let surface = summarize(crate::testing::NOMZ_TEXT, SourceFormat::Markdown);
-        let summary = with_parse(surface, &parsed(crate::testing::NOMZ_TEXT));
+        let surface = unparsed(crate::testing::NOMZ_TEXT);
+        let summary = summarize(
+            crate::testing::NOMZ_TEXT,
+            SourceFormat::Markdown,
+            &parsed(crate::testing::NOMZ_TEXT),
+        );
         assert_eq!(surface.nominalizations.nominalizations, 4);
         assert_eq!(summary.nominalizations.nominalizations, 3);
         assert!(summary.mean_dependency_distance.is_ok());
@@ -515,7 +519,7 @@ mod tests {
             &mut crate::testing::EveryTooLong,
         )
         .unwrap();
-        let summary = with_parse(summarize(source, SourceFormat::Markdown), &file);
+        let summary = summarize(source, SourceFormat::Markdown, &file);
         assert_eq!(summary.passives, None);
         let rendered = render(Path::new("p.md"), &summary);
         assert_eq!(
@@ -540,7 +544,7 @@ mod tests {
                 &mut crate::testing::ProjectedRoots,
             )
             .unwrap();
-            let summary = with_parse(summarize(source, SourceFormat::Markdown), &file);
+            let summary = summarize(source, SourceFormat::Markdown, &file);
             let rendered = render(Path::new("go.md"), &summary);
             assert_eq!(
                 row(&rendered, "mean dependency distance"),
@@ -555,7 +559,7 @@ mod tests {
     /// Then the nominalization row gives the ratio 4/14 to 3 decimals and its counts
     #[test]
     fn renders_the_nominalization_ratio() {
-        let summary = summarize(crate::testing::NOMZ_TEXT, SourceFormat::Markdown);
+        let summary = unparsed(crate::testing::NOMZ_TEXT);
         let rendered = render(Path::new("n.md"), &summary);
         assert_eq!(
             row(&rendered, "nominalization ratio"),
@@ -570,7 +574,7 @@ mod tests {
         /// each holding the summary's value or its absence
         #[test]
         fn the_table_has_one_row_per_metric(md in nominal_paragraphs()) {
-            let summary = summarize(&md, SourceFormat::Markdown);
+            let summary = unparsed(&md);
             let rendered = render(Path::new("f.md"), &summary);
             let lines: Vec<&str> = rendered.lines().collect();
             prop_assert_eq!(lines.len(), 2 + METRICS.len(), "{}", rendered);
