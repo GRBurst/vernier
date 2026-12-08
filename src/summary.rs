@@ -13,7 +13,9 @@ use crate::position::{LineIndex, Position, PositionError};
 use crate::prose::{SourceFormat, blocks};
 use crate::readability::{Readability, SurfaceCounts};
 use crate::words::count_words;
-use crate::worst::{MetricWorst, PassageWorsts, SentenceWorsts, passage_worsts, sentence_worsts};
+use crate::worst::{
+    Aggregate, MetricWorst, PassageWorsts, SentenceWorsts, passage_worsts, sentence_worsts,
+};
 
 /// How much prose one file holds, and how readable it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,8 +89,8 @@ pub fn summarize(
         mean_dependency_distance: file.mean_dependency_distance(),
         passive_voice: voice,
         parsed_sentences,
-        worst_passages: located_passages(passage_worsts(file), &index)?,
-        worst_sentences: located_sentences(sentence_worsts(file), &index)?,
+        worst_passages: located_passages(passage_worsts(file, Aggregate::Worst), &index)?,
+        worst_sentences: located_sentences(sentence_worsts(file, Aggregate::Worst), &index)?,
     })
 }
 
@@ -752,8 +754,8 @@ mod tests {
                 mean_dependency_distance: file.mean_dependency_distance(),
                 passive_voice: voice,
                 parsed_sentences,
-                worst_passages: located_passages(passage_worsts(&file), &index).unwrap(),
-                worst_sentences: located_sentences(sentence_worsts(&file), &index).unwrap(),
+                worst_passages: located_passages(passage_worsts(&file, Aggregate::Worst), &index).unwrap(),
+                worst_sentences: located_sentences(sentence_worsts(&file, Aggregate::Worst), &index).unwrap(),
             });
         }
     }
@@ -949,7 +951,7 @@ mod tests {
         use crate::prose::SourceFormat;
         use crate::summary::{FileSummary, Span, summarize};
         use crate::testing::markdown_document;
-        use crate::worst::{MetricWorst, passage_worsts, sentence_worsts};
+        use crate::worst::{Aggregate, MetricWorst, passage_worsts, sentence_worsts};
         use proptest::prelude::*;
         use proptest::test_runner::TestCaseError;
         use std::ops::Range;
@@ -998,7 +1000,7 @@ mod tests {
         fn sentence_law(d: &str) -> Result<(), TestCaseError> {
             let (file, found, summary) = measured(d)?;
             let located = at(&summary.worst_sentences.sentence_length);
-            let Some(range) = at(&sentence_worsts(&file).sentence_length) else {
+            let Some(range) = at(&sentence_worsts(&file, Aggregate::Worst).sentence_length) else {
                 prop_assert_eq!(located, None);
                 return Ok(());
             };
@@ -1020,7 +1022,10 @@ mod tests {
             let words: Vec<usize> = file.sentences.iter().map(|s| s.counts.words).collect();
             let bounds = passage_bounds(&words);
             let all = passages(&file.sentences);
-            let (core, got) = (passage_worsts(&file), summary.worst_passages);
+            let (core, got) = (
+                passage_worsts(&file, Aggregate::Worst),
+                summary.worst_passages,
+            );
             for (name, range, located) in [
                 (
                     "FRE",

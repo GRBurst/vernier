@@ -125,9 +125,9 @@ impl Aggregate {
     }
 }
 
-/// A metric's worst value in one file: absent with its reason, no candidate (center-embedding's
-/// `none`), or found with its unit's location `at` (`None` for a worst 0 of subordinate clauses
-/// or of the nominalization ratio, which names no unit).
+/// A metric's worst (or p90) value in one file: absent with its reason, no candidate
+/// (center-embedding's `none`), or found with its unit's location `at` (`None` for a value 0 of
+/// subordinate clauses or of the nominalization ratio, which names no unit).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MetricWorst<T, L> {
     Absent(Absence),
@@ -135,7 +135,8 @@ pub enum MetricWorst<T, L> {
     Found { value: T, at: Option<L> },
 }
 
-/// The worst values of the passage metrics; the ratio's value is its passage's count.
+/// The worst values of the passage metrics (their p90 under `Aggregate::P90`; the name stays);
+/// the ratio's value is its passage's count.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PassageWorsts<L> {
     pub flesch_reading_ease: MetricWorst<f64, L>,
@@ -144,22 +145,25 @@ pub struct PassageWorsts<L> {
     pub nominalization_ratio: MetricWorst<NominalizationCount, L>,
 }
 
-/// The worst passage of `file` for each passage metric, located by its source range.
-pub fn passage_worsts(file: &FileAnalysis) -> PassageWorsts<Range<usize>> {
+/// The worst passage of `file` for each passage metric (its p90 passage under `Aggregate::P90`),
+/// located by its source range.
+pub fn passage_worsts(file: &FileAnalysis, aggregate: Aggregate) -> PassageWorsts<Range<usize>> {
     let all = passages(&file.sentences);
+    let score = |pick, harder| score_worst(&all, pick, harder, aggregate);
     PassageWorsts {
-        flesch_reading_ease: score_worst(&all, |r| r.flesch_reading_ease, Harder::Lower),
-        flesch_kincaid_grade: score_worst(&all, |r| r.flesch_kincaid_grade, Harder::Higher),
-        gunning_fog: score_worst(&all, |r| r.gunning_fog, Harder::Higher),
-        nominalization_ratio: ratio_worst(&all),
+        flesch_reading_ease: score(|r| r.flesch_reading_ease, Harder::Lower),
+        flesch_kincaid_grade: score(|r| r.flesch_kincaid_grade, Harder::Higher),
+        gunning_fog: score(|r| r.gunning_fog, Harder::Higher),
+        nominalization_ratio: ratio_worst(&all, aggregate),
     }
 }
 
-/// The worst passage by the score `pick` reads, absent without a sentence.
+/// The aggregate passage by the score `pick` reads, absent without a sentence.
 fn score_worst(
     all: &[Passage],
     pick: fn(&Readability) -> f64,
     harder: Harder,
+    aggregate: Aggregate,
 ) -> MetricWorst<f64, Range<usize>> {
     let candidates = all.iter().filter_map(|p| {
         Some(Worst {
@@ -167,33 +171,41 @@ fn score_worst(
             unit: p,
         })
     });
-    worst(harder, candidates).map_or(MetricWorst::Absent(Absence::NoSentences), |w| {
-        MetricWorst::Found {
-            value: w.value,
-            at: Some(w.unit.source_range.clone()),
-        }
-    })
+    aggregate
+        .of(harder, candidates)
+        .map_or(MetricWorst::Absent(Absence::NoSentences), |w| {
+            MetricWorst::Found {
+                value: w.value,
+                at: Some(w.unit.source_range.clone()),
+            }
+        })
 }
 
-/// The passage with the highest nominalization ratio, with its count; located only when it
-/// holds a nominalization; absent without a word.
-fn ratio_worst(all: &[Passage]) -> MetricWorst<NominalizationCount, Range<usize>> {
+/// The aggregate passage by nominalization ratio (the highest for `Worst`), with its count;
+/// located only when it holds a nominalization; absent without a word.
+fn ratio_worst(
+    all: &[Passage],
+    aggregate: Aggregate,
+) -> MetricWorst<NominalizationCount, Range<usize>> {
     let candidates = all.iter().filter_map(|p| {
         Some(Worst {
             value: p.nominalizations.ratio()?,
             unit: p,
         })
     });
-    worst(Harder::Higher, candidates).map_or(MetricWorst::Absent(Absence::NoWords), |w| {
-        let count = w.unit.nominalizations;
-        MetricWorst::Found {
-            value: count,
-            at: (count.nominalizations > 0).then(|| w.unit.source_range.clone()),
-        }
-    })
+    aggregate
+        .of(Harder::Higher, candidates)
+        .map_or(MetricWorst::Absent(Absence::NoWords), |w| {
+            let count = w.unit.nominalizations;
+            MetricWorst::Found {
+                value: count,
+                at: (count.nominalizations > 0).then(|| w.unit.source_range.clone()),
+            }
+        })
 }
 
-/// The worst values of the sentence metrics; the syntactic ones come from parsed sentences only.
+/// The worst values of the sentence metrics (their p90 under `Aggregate::P90`; the name stays);
+/// the syntactic ones come from parsed sentences only.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SentenceWorsts<L> {
     pub sentence_length: MetricWorst<usize, L>,
@@ -203,8 +215,9 @@ pub struct SentenceWorsts<L> {
     pub center_embedding: MetricWorst<usize, L>,
 }
 
-/// The worst sentence of `file` for each sentence metric, located by its source range.
-pub fn sentence_worsts(file: &FileAnalysis) -> SentenceWorsts<Range<usize>> {
+/// The worst sentence of `file` for each sentence metric (its p90 sentence under
+/// `Aggregate::P90`), located by its source range.
+pub fn sentence_worsts(file: &FileAnalysis, aggregate: Aggregate) -> SentenceWorsts<Range<usize>> {
     let parsed: Vec<(&SentenceSyntax, &Range<usize>)> = file
         .sentences
         .iter()
@@ -213,6 +226,7 @@ pub fn sentence_worsts(file: &FileAnalysis) -> SentenceWorsts<Range<usize>> {
     let any_parsed = !parsed.is_empty();
     SentenceWorsts {
         sentence_length: highest(
+            aggregate,
             file.sentences
                 .iter()
                 .map(|s| (s.counts.words, &s.source_range)),
@@ -220,6 +234,7 @@ pub fn sentence_worsts(file: &FileAnalysis) -> SentenceWorsts<Range<usize>> {
             |_| true,
         ),
         mean_dependency_distance: highest(
+            aggregate,
             parsed
                 .iter()
                 .filter_map(|&(x, r)| Some((x.metrics.mdd()?, r))),
@@ -230,16 +245,19 @@ pub fn sentence_worsts(file: &FileAnalysis) -> SentenceWorsts<Range<usize>> {
             |_| true,
         ),
         tree_depth: highest(
+            aggregate,
             parsed.iter().map(|&(x, r)| (x.metrics.depth, r)),
             MetricWorst::Absent(Absence::NoParse),
             |_| true,
         ),
         subordinate_clauses: highest(
+            aggregate,
             parsed.iter().map(|&(x, r)| (x.metrics.clauses, r)),
             MetricWorst::Absent(Absence::NoParse),
             |&clauses| clauses > 0,
         ),
         center_embedding: highest(
+            aggregate,
             parsed
                 .iter()
                 .filter_map(|&(x, r)| Some((deepest_embedding(x)?, r))),
@@ -271,9 +289,10 @@ fn unless_parsed<T>(
     }
 }
 
-/// The first highest candidate, located at its range when `located` holds for its value;
-/// `without_candidate` when there is none.
-fn highest<'a, T: PartialOrd>(
+/// The aggregate candidate (the first highest for `Worst`), located at its range when `located`
+/// holds for its value; `without_candidate` when there is none.
+fn highest<'a, T: Ranked>(
+    aggregate: Aggregate,
     candidates: impl IntoIterator<Item = (T, &'a Range<usize>)>,
     without_candidate: MetricWorst<T, Range<usize>>,
     located: fn(&T) -> bool,
@@ -281,10 +300,12 @@ fn highest<'a, T: PartialOrd>(
     let candidates = candidates
         .into_iter()
         .map(|(value, unit)| Worst { value, unit });
-    worst(Harder::Higher, candidates).map_or(without_candidate, |w| MetricWorst::Found {
-        at: located(&w.value).then(|| w.unit.clone()),
-        value: w.value,
-    })
+    aggregate
+        .of(Harder::Higher, candidates)
+        .map_or(without_candidate, |w| MetricWorst::Found {
+            at: located(&w.value).then(|| w.unit.clone()),
+            value: w.value,
+        })
 }
 
 #[cfg(test)]
@@ -388,6 +409,40 @@ mod tests {
             },
         );
         prop_assert_eq!(worse(h, Some(x.clone()), Some(y)), Some(x));
+        Ok(())
+    }
+
+    type Located<T> = MetricWorst<T, Range<usize>>;
+
+    /// P7 for one sentence metric (higher is harder): under `P90` the same variant as under
+    /// `Worst`; when found, the p90 of `candidates` (values with their units' ranges), at the
+    /// first candidate with that value unless `located` fails for the value (a 0 of subordinate
+    /// clauses).
+    fn p90_law<T: Ranked + Debug>(
+        name: &str,
+        (under_worst, under_p90): (&Located<T>, &Located<T>),
+        candidates: &[(T, Range<usize>)],
+        located: fn(&T) -> bool,
+    ) -> Result<(), TestCaseError> {
+        let expected = match under_worst {
+            MetricWorst::Found { .. } => {
+                let units = candidates.iter().map(|(value, unit)| Worst {
+                    value: *value,
+                    unit: unit.clone(),
+                });
+                let Some(w) = p90(Harder::Higher, units) else {
+                    return Err(TestCaseError::fail(format!(
+                        "{name}: found without a candidate"
+                    )));
+                };
+                MetricWorst::Found {
+                    at: located(&w.value).then_some(w.unit),
+                    value: w.value,
+                }
+            }
+            other => other.clone(),
+        };
+        prop_assert_eq!(under_p90, &expected, "{}", name);
         Ok(())
     }
 
@@ -617,13 +672,15 @@ mod tests {
 
     mod passage_metrics {
         use super::harder_than;
-        use crate::analysis::{Absence, FileAnalysis, Thresholds, analyze};
+        use crate::analysis::{
+            Absence, FileAnalysis, SentenceAnalysis, Syntax, Thresholds, analyze,
+        };
         use crate::nominalization::NominalizationCount;
         use crate::passage::{PASSAGE_WORDS, Passage, passages};
         use crate::prose::SourceFormat;
-        use crate::readability::{Readability, readability};
-        use crate::testing::markdown_document;
-        use crate::worst::{Harder, MetricWorst, passage_worsts};
+        use crate::readability::{Readability, SurfaceCounts, readability};
+        use crate::testing::{any_file_analysis, markdown_document};
+        use crate::worst::{Aggregate, Harder, MetricWorst, Worst, p90, passage_worsts};
         use proptest::prelude::*;
         use proptest::test_runner::TestCaseError;
         use std::ops::Range;
@@ -647,7 +704,7 @@ mod tests {
         /// Each score's name, how it is read from a passage's scores, its direction, and its
         /// worst value from `passage_worsts`.
         fn scores(file: &FileAnalysis) -> [Score; 3] {
-            let w = passage_worsts(file);
+            let w = passage_worsts(file, Aggregate::Worst);
             [
                 (
                     "FRE",
@@ -707,7 +764,7 @@ mod tests {
         /// value, located only when it holds a nominalization.
         fn ratio_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
             let all = passages(&file.sentences);
-            let got = passage_worsts(file).nominalization_ratio;
+            let got = passage_worsts(file, Aggregate::Worst).nominalization_ratio;
             let MetricWorst::Found { value, at } = got else {
                 prop_assert!(file.sentences.is_empty(), "{:?}", got);
                 return Ok(());
@@ -762,8 +819,127 @@ mod tests {
                     prop_assert_eq!(got, MetricWorst::Found { value: expected.unwrap_or(f64::NAN), at: Some(whole.clone()) }, "{}", name);
                 }
                 let at = (file.nominalizations.nominalizations > 0).then_some(whole);
-                prop_assert_eq!(passage_worsts(&file).nominalization_ratio, MetricWorst::Found { value: file.nominalizations, at });
+                prop_assert_eq!(passage_worsts(&file, Aggregate::Worst).nominalization_ratio, MetricWorst::Found { value: file.nominalizations, at });
             }
+        }
+
+        /// P7 for the passage metrics of one file.
+        fn passage_p90_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
+            let all = passages(&file.sentences);
+            let under = |a| passage_worsts(file, a);
+            let (w, p) = (under(Aggregate::Worst), under(Aggregate::P90));
+            for ((name, pick, h, _), (got, expected)) in scores(file).into_iter().zip([
+                (&p.flesch_reading_ease, &w.flesch_reading_ease),
+                (&p.flesch_kincaid_grade, &w.flesch_kincaid_grade),
+                (&p.gunning_fog, &w.gunning_fog),
+            ]) {
+                let units = all.iter().filter_map(|x| {
+                    Some(Worst {
+                        value: pick(&readability(x.counts)?),
+                        unit: x.source_range.clone(),
+                    })
+                });
+                let want = match expected {
+                    MetricWorst::Found { .. } => {
+                        p90(h, units).map_or(MetricWorst::NoCandidate, |x| MetricWorst::Found {
+                            value: x.value,
+                            at: Some(x.unit),
+                        })
+                    }
+                    other => other.clone(),
+                };
+                prop_assert_eq!(got, &want, "{}", name);
+            }
+            let ratios = all.iter().filter_map(|x| {
+                Some(Worst {
+                    value: x.nominalizations.ratio()?,
+                    unit: x,
+                })
+            });
+            let want = match w.nominalization_ratio {
+                MetricWorst::Found { .. } => {
+                    p90(Harder::Higher, ratios).map_or(MetricWorst::NoCandidate, |x| {
+                        let count = x.unit.nominalizations;
+                        MetricWorst::Found {
+                            value: count,
+                            at: (count.nominalizations > 0).then(|| x.unit.source_range.clone()),
+                        }
+                    })
+                }
+                other => other,
+            };
+            prop_assert_eq!(p.nominalization_ratio, want, "ratio");
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a Markdown document's analysis and a synthetic analysis
+            /// When their passage metrics are taken under `--aggregate p90`
+            /// Then each has its variant under `Worst`, and when found the p90 of its passages'
+            /// values, at the first passage with it; a ratio of 0 has no location (P7)
+            #[test]
+            fn a_files_p90_passage_is_the_p90_of_its_passages(
+                d in markdown_document(),
+                file in any_file_analysis(),
+            ) {
+                passage_p90_law(&analyzed(&d))?;
+                passage_p90_law(&file)?;
+            }
+        }
+
+        /// Given 25 sentences of 10 words, sentence `i` with `10 + i` syllables (16 passages of
+        /// 10 sentences, FKGL rising with each passage)
+        /// When the worst and the p90 FKGL are taken
+        /// Then the worst is the 16th passage's and the p90 the 15th's (rank 15 of 16) (W2b)
+        #[test]
+        fn the_p90_of_16_passages_is_the_15th() {
+            let sentences: Vec<SentenceAnalysis> = (0..25)
+                .map(|i| {
+                    let counts = SurfaceCounts {
+                        words: 10,
+                        sentences: 1,
+                        syllables: 10 + i,
+                        complex_words: 0,
+                    };
+                    SentenceAnalysis {
+                        source_range: 20 * i..20 * i + 10,
+                        counts,
+                        readability: readability(counts),
+                        flags: Vec::new(),
+                        syntax: Syntax::Unparsed,
+                        nominalizations: NominalizationCount {
+                            nominalizations: 0,
+                            words: 10,
+                        },
+                    }
+                })
+                .collect();
+            let totals: SurfaceCounts = sentences.iter().map(|s| s.counts).sum();
+            let file = FileAnalysis {
+                spans: 1,
+                totals,
+                readability: readability(totals),
+                dependency_distance: None,
+                nominalizations: sentences.iter().map(|s| s.nominalizations).sum(),
+                passives: None,
+                sentences,
+            };
+            let all = passages(&file.sentences);
+            assert_eq!(all.len(), 16);
+            let fkgl = |p: &Passage| readability(p.counts).map(|r| r.flesch_kincaid_grade);
+            assert!(all.windows(2).all(|w| fkgl(&w[0]) < fkgl(&w[1])));
+            let at = |k: usize| MetricWorst::Found {
+                value: fkgl(&all[k]).unwrap_or(f64::NAN),
+                at: Some(all[k].source_range.clone()),
+            };
+            assert_eq!(
+                passage_worsts(&file, Aggregate::Worst).flesch_kincaid_grade,
+                at(15)
+            );
+            assert_eq!(
+                passage_worsts(&file, Aggregate::P90).flesch_kincaid_grade,
+                at(14)
+            );
         }
 
         /// Given an empty file and a file of only a heading
@@ -772,7 +948,7 @@ mod tests {
         #[test]
         fn a_file_without_sentences_has_absent_passage_worsts() {
             for source in ["", "# Only a heading\n"] {
-                let w = passage_worsts(&analyzed(source));
+                let w = passage_worsts(&analyzed(source), Aggregate::Worst);
                 let no_sentences = MetricWorst::Absent(Absence::NoSentences);
                 assert_eq!(w.flesch_reading_ease, no_sentences, "{source:?}");
                 assert_eq!(w.flesch_kincaid_grade, no_sentences, "{source:?}");
@@ -811,7 +987,7 @@ mod tests {
         #[test]
         fn the_passages_fixture_has_its_worst_passages() {
             let source = include_str!("../tests/fixtures/passages.md");
-            let w = passage_worsts(&analyzed(source));
+            let w = passage_worsts(&analyzed(source), Aggregate::Worst);
             for (worst, expected) in [
                 (&w.flesch_reading_ease, "56.33"),
                 (&w.flesch_kincaid_grade, "7.66"),
@@ -860,7 +1036,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                passage_worsts(&file).nominalization_ratio,
+                passage_worsts(&file, Aggregate::Worst).nominalization_ratio,
                 MetricWorst::Found {
                     value: NominalizationCount {
                         nominalizations: 0,
@@ -873,16 +1049,18 @@ mod tests {
     }
 
     mod sentence_metrics {
-        use super::harder_than;
         use super::passage_metrics::{THRESHOLDS, analyzed, text_at, value};
+        use super::{harder_than, p90_law};
         use crate::analysis::{Absence, FileAnalysis, SentenceSyntax, analyze_parsed};
         use crate::dependency::Parser;
         use crate::prose::SourceFormat;
         use crate::testing::{
             EXAMPLE_CONLLU, EXAMPLE_TEXT, EveryTooLong, FixtureParser, PASSIVE_TEXT,
-            ProjectedRoots, any_file_analysis, tokens_from_conllu,
+            ProjectedRoots, any_file_analysis, markdown_document, tokens_from_conllu,
         };
-        use crate::worst::{Harder, MetricWorst, SentenceWorsts, sentence_worsts};
+        use crate::worst::{
+            Aggregate, Harder, MetricWorst, SentenceWorsts, passage_worsts, sentence_worsts,
+        };
         use proptest::prelude::*;
         use proptest::test_runner::TestCaseError;
         use std::fmt::Debug;
@@ -959,7 +1137,7 @@ mod tests {
 
         /// P14 over the five metrics, each with its candidates as the Definitions state them.
         fn candidates_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
-            let w = sentence_worsts(file);
+            let w = sentence_worsts(file, Aggregate::Worst);
             let parsed = parsed_sentences(file);
             let pick = |f: fn(&SentenceSyntax) -> Option<usize>| -> Vec<(usize, Range<usize>)> {
                 parsed
@@ -1019,7 +1197,7 @@ mod tests {
 
         /// P15: each absence and `NoCandidate` exactly for its reason.
         fn absence_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
-            let w = sentence_worsts(file);
+            let w = sentence_worsts(file, Aggregate::Worst);
             let parsed = parsed_sentences(file);
             let none_parsed = parsed.is_empty();
             let no_parse = Some(Absence::NoParse);
@@ -1049,6 +1227,111 @@ mod tests {
             Ok(())
         }
 
+        /// P7 for the sentence metrics of one file, each with its candidates as the Definitions
+        /// state them.
+        fn sentence_p90_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
+            let (w, p) = (
+                sentence_worsts(file, Aggregate::Worst),
+                sentence_worsts(file, Aggregate::P90),
+            );
+            let parsed = parsed_sentences(file);
+            let pick = |f: fn(&SentenceSyntax) -> Option<usize>| -> Vec<(usize, Range<usize>)> {
+                parsed
+                    .iter()
+                    .filter_map(|(x, r)| Some((f(x)?, r.clone())))
+                    .collect()
+            };
+            let lengths: Vec<(usize, Range<usize>)> = file
+                .sentences
+                .iter()
+                .map(|s| (s.counts.words, s.source_range.clone()))
+                .collect();
+            let mdds: Vec<(f64, Range<usize>)> = parsed
+                .iter()
+                .filter_map(|(x, r)| Some((x.metrics.mdd()?, r.clone())))
+                .collect();
+            p90_law(
+                "sentence length",
+                (&w.sentence_length, &p.sentence_length),
+                &lengths,
+                |_| true,
+            )?;
+            p90_law(
+                "MDD",
+                (&w.mean_dependency_distance, &p.mean_dependency_distance),
+                &mdds,
+                |_| true,
+            )?;
+            p90_law(
+                "tree depth",
+                (&w.tree_depth, &p.tree_depth),
+                &pick(|x| Some(x.metrics.depth)),
+                |_| true,
+            )?;
+            p90_law(
+                "clauses",
+                (&w.subordinate_clauses, &p.subordinate_clauses),
+                &pick(|x| Some(x.metrics.clauses)),
+                |&clauses| clauses > 0,
+            )?;
+            p90_law(
+                "center-embedding",
+                (&w.center_embedding, &p.center_embedding),
+                &pick(|x| {
+                    x.metrics
+                        .center_embeddings
+                        .iter()
+                        .map(|c| c.words_between)
+                        .max()
+                }),
+                |_| true,
+            )
+        }
+
+        proptest! {
+            /// Given a synthetic analysis (every parse mode and knob) and a Markdown document's
+            /// When their sentence metrics are taken under `--aggregate p90`
+            /// Then each has its variant under `Worst`, and when found the p90 of its candidates,
+            /// at the first candidate with it; a p90 of 0 subordinate clauses has no location (P7)
+            #[test]
+            fn a_files_p90_sentence_is_the_p90_of_its_candidates(
+                file in any_file_analysis(),
+                d in markdown_document(),
+            ) {
+                sentence_p90_law(&file)?;
+                sentence_p90_law(&analyzed(&d))?;
+            }
+        }
+
+        /// Given `passages.md` (15 sentences, 5 passages) and `long.md` (3 sentences, 1 passage)
+        /// When their metrics are taken under `--aggregate p90`
+        /// Then passages.md's sentence length is 11 at `The dog ran to us and we gave it a
+        /// bone.` and its passage metrics are their worst; long.md's are all their worst (W2)
+        #[test]
+        fn the_fixtures_p90_values() {
+            let source = include_str!("../tests/fixtures/passages.md");
+            let file = analyzed(source);
+            let p = sentence_worsts(&file, Aggregate::P90);
+            assert_eq!(value(&p.sentence_length), 11);
+            assert_eq!(
+                text_at(source, &p.sentence_length),
+                "The dog ran to us and we gave it a bone."
+            );
+            assert_eq!(
+                passage_worsts(&file, Aggregate::P90),
+                passage_worsts(&file, Aggregate::Worst)
+            );
+            let long = analyzed(include_str!("../tests/fixtures/long.md"));
+            assert_eq!(
+                passage_worsts(&long, Aggregate::P90),
+                passage_worsts(&long, Aggregate::Worst)
+            );
+            assert_eq!(
+                sentence_worsts(&long, Aggregate::P90),
+                sentence_worsts(&long, Aggregate::Worst)
+            );
+        }
+
         proptest! {
             /// Given any analysis (no parser, every sentence too long, mixed, every sentence
             /// parsed; with the generator's knobs)
@@ -1059,7 +1342,7 @@ mod tests {
             #[test]
             fn the_worst_sentence_is_the_first_greatest_candidate(file in any_file_analysis()) {
                 candidates_law(&file)?;
-                unit_law(&sentence_worsts(&file))?;
+                unit_law(&sentence_worsts(&file, Aggregate::Worst))?;
             }
 
             /// Given any analysis
@@ -1072,7 +1355,7 @@ mod tests {
                 absence_law(&file)?;
                 prop_assert_eq!(
                     file.mean_dependency_distance().err(),
-                    absence(&sentence_worsts(&file).mean_dependency_distance)
+                    absence(&sentence_worsts(&file, Aggregate::Worst).mean_dependency_distance)
                 );
             }
 
@@ -1081,7 +1364,7 @@ mod tests {
             /// Then each location is a parsed sentence's, never a too-long or unparsed one's (P16)
             #[test]
             fn syntactic_worsts_are_at_parsed_sentences(file in any_file_analysis()) {
-                let w = sentence_worsts(&file);
+                let w = sentence_worsts(&file, Aggregate::Worst);
                 let parsed: Vec<Range<usize>> =
                     parsed_sentences(&file).into_iter().map(|(_, r)| r).collect();
                 let syntactic = [
@@ -1104,7 +1387,7 @@ mod tests {
         #[test]
         fn projected_roots_have_a_located_depth_0_and_no_unit_for_0_clauses() {
             let source = "Go.\n\nStop!\n";
-            let w = sentence_worsts(&parsed_with(source, &mut ProjectedRoots));
+            let w = sentence_worsts(&parsed_with(source, &mut ProjectedRoots), Aggregate::Worst);
             assert_eq!(value(&w.tree_depth), 0);
             assert_eq!(text_at(source, &w.tree_depth), "Go.");
             assert_eq!(
@@ -1125,7 +1408,10 @@ mod tests {
         /// Then the four syntactic ones are absent with `no parse`; sentence length is found (W4)
         #[test]
         fn a_file_too_long_for_the_model_has_no_syntactic_worst() {
-            let w = sentence_worsts(&parsed_with(PASSIVE_TEXT, &mut EveryTooLong));
+            let w = sentence_worsts(
+                &parsed_with(PASSIVE_TEXT, &mut EveryTooLong),
+                Aggregate::Worst,
+            );
             let no_parse = Absence::NoParse;
             assert_eq!(w.mean_dependency_distance, MetricWorst::Absent(no_parse));
             assert_eq!(w.tree_depth, MetricWorst::Absent(no_parse));
@@ -1145,7 +1431,7 @@ mod tests {
                 EXAMPLE_TEXT.to_owned(),
                 tokens_from_conllu(EXAMPLE_CONLLU),
             )]);
-            let w = sentence_worsts(&parsed_with(EXAMPLE_TEXT, &mut parser));
+            let w = sentence_worsts(&parsed_with(EXAMPLE_TEXT, &mut parser), Aggregate::Worst);
             assert_eq!(value(&w.tree_depth), 4);
             assert_eq!(value(&w.subordinate_clauses), 1);
             assert_eq!(value(&w.center_embedding), 8);
@@ -1174,7 +1460,7 @@ mod tests {
 4	.	.	PUNCT	_	_	3	punct	_	_
 ";
             let mut parser = FixtureParser(vec![(text.to_owned(), tokens_from_conllu(conllu))]);
-            let w = sentence_worsts(&parsed_with(text, &mut parser));
+            let w = sentence_worsts(&parsed_with(text, &mut parser), Aggregate::Worst);
             assert_eq!(value(&w.center_embedding), 0);
             assert_eq!(text_at(text, &w.center_embedding), text);
         }
@@ -1185,7 +1471,7 @@ mod tests {
         #[test]
         fn the_long_fixtures_longest_sentence_is_its_worst() {
             let source = include_str!("../tests/fixtures/long.md");
-            let w = sentence_worsts(&analyzed(source));
+            let w = sentence_worsts(&analyzed(source), Aggregate::Worst);
             assert_eq!(value(&w.sentence_length), 30);
             let text = text_at(source, &w.sentence_length);
             assert!(text.starts_with("This sentence keeps"), "{text}");
