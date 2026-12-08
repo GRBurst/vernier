@@ -1,9 +1,11 @@
 //! The command line (spec 001 M1, M5 criterion 8): both commands accept the same files and
-//! flags.
+//! flags; `analyze` also takes `--aggregate` (delta 001 M7 criterion 2).
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+
+use crate::worst::Aggregate;
 
 /// Measures how hard Markdown prose is to read.
 #[derive(Debug, Parser)]
@@ -16,9 +18,20 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Report the metrics of each file; exits 0, or 2 on an error.
-    Analyze(Args),
+    Analyze(AnalyzeArgs),
     /// Lint each file; exits 1 when a sentence is flagged, 2 on an error.
     Check(Args),
+}
+
+/// `analyze`'s arguments: the shared ones, and which value of each metric it shows.
+#[derive(Debug, clap::Args)]
+pub struct AnalyzeArgs {
+    #[command(flatten)]
+    pub args: Args,
+    /// Which value of each passage or sentence metric the table and JSON show: its worst, or its
+    /// 90th percentile.
+    #[arg(long, value_enum, default_value_t = Aggregate::Worst)]
+    pub aggregate: Aggregate,
 }
 
 /// The files and thresholds shared by both commands.
@@ -76,7 +89,8 @@ mod tests {
 
     fn args_of(cli: Cli) -> Args {
         match cli.command {
-            Command::Analyze(args) | Command::Check(args) => args,
+            Command::Analyze(analyze) => analyze.args,
+            Command::Check(args) => args,
         }
     }
 
@@ -223,5 +237,86 @@ mod tests {
     #[test]
     fn requires_at_least_one_file() {
         assert!(parse(&["analyze"]).is_err());
+    }
+
+    /// The aggregate of a parsed `analyze` command line.
+    // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    fn aggregate_of(args: &[&str]) -> Aggregate {
+        match parse(args).unwrap().command {
+            Command::Analyze(analyze) => analyze.aggregate,
+            Command::Check(_) => panic!("parsed as check"),
+        }
+    }
+
+    /// Given `analyze` with `--aggregate worst` and with `--aggregate p90`
+    /// When it is parsed
+    /// Then the aggregate is kept (delta 001 M7 criterion 2)
+    #[test]
+    fn analyze_accepts_both_aggregates() {
+        for (value, aggregate) in [("worst", Aggregate::Worst), ("p90", Aggregate::P90)] {
+            assert_eq!(
+                aggregate_of(&["analyze", "--aggregate", value, "a.md"]),
+                aggregate
+            );
+        }
+    }
+
+    /// Given `analyze` without `--aggregate`
+    /// When it is parsed
+    /// Then the aggregate is the worst (delta 001 M7 criterion 2)
+    #[test]
+    fn analyze_defaults_to_the_worst() {
+        assert_eq!(aggregate_of(&["analyze", "a.md"]), Aggregate::Worst);
+    }
+
+    /// Given `check` with `--aggregate`
+    /// When it is parsed
+    /// Then clap refuses the argument as unknown, a usage error (delta 001 M7 criterion 2)
+    #[test]
+    fn check_refuses_aggregate() {
+        for value in ["worst", "p90"] {
+            let refused = parse(&["check", "--aggregate", value, "a.md"]).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{value}"
+            );
+        }
+    }
+
+    /// Given the rendered `--help` of both commands
+    /// When it is read
+    /// Then `analyze`'s names `--aggregate`, its default `worst` and its values `worst` and
+    /// `p90`; `check`'s has no `--aggregate` (delta 001 M7 criterion 2)
+    #[test]
+    fn analyze_help_shows_the_aggregate_values() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let mut help = |command: &str| {
+            cli.find_subcommand_mut(command)
+                .map(|c| c.render_long_help().to_string())
+                .unwrap_or_default()
+        };
+        let analyze = help("analyze");
+        for shown in [
+            "--aggregate <AGGREGATE>",
+            "[default: worst]",
+            "- worst:",
+            "- p90:",
+        ] {
+            assert!(analyze.contains(shown), "{shown}: {analyze}");
+        }
+        assert!(!help("check").contains("--aggregate"));
+    }
+
+    /// Given each aggregate
+    /// When its label (the table's header and the JSON key) is read as a flag value
+    /// Then it is that aggregate (delta 001 M7 criterion 2)
+    #[test]
+    fn aggregate_labels_are_the_flag_values() {
+        for aggregate in [Aggregate::Worst, Aggregate::P90] {
+            assert_eq!(Aggregate::from_str(aggregate.label(), false), Ok(aggregate));
+        }
     }
 }

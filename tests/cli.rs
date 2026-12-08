@@ -245,6 +245,61 @@ fn analyze_prints_the_long_fixtures_table_exactly() {
     );
 }
 
+/// Given `check` with `--aggregate p90`
+/// When it runs
+/// Then clap refuses it as a usage error: exit 2, clap's text naming `--aggregate` on stderr,
+/// nothing on stdout (delta 001 M7 criterion 2)
+#[test]
+fn check_refuses_the_aggregate_option() {
+    let args = ["check", "--aggregate", "p90", "tests/fixtures/long.md"];
+    let out = vernier_in_the_crate(&args);
+    let rendered = Cli::try_parse_from([&["vernier"], &args[..]].concat())
+        .unwrap_err()
+        .render()
+        .to_string();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), rendered);
+    assert!(rendered.contains("'--aggregate'"), "{rendered}");
+    assert!(out.stdout.is_empty());
+}
+
+/// Given `tests/fixtures/passages.md` (15 sentences, 5 passages) and no model
+/// When `vernier analyze --aggregate p90 tests/fixtures/passages.md` runs
+/// Then it prints delta 001 M7 criterion 9's table exactly: the header `p90`, the passage
+/// metrics as their worst, sentence length 11 at 3:82; the no-model notice on stderr; exit 0
+#[test]
+fn analyze_prints_the_passages_fixtures_p90_table_exactly() {
+    let out = vernier_in_the_crate(&[
+        "analyze",
+        "--aggregate",
+        "p90",
+        "tests/fixtures/passages.md",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "tests/fixtures/passages.md: 5 prose spans, 127 words\n\
+         \x20 metric                    p90                      at    whole file\n\
+         \x20 sentences                 -                        -     15\n\
+         \x20 syllables                 -                        -     197\n\
+         \x20 complex words             -                        -     18\n\
+         \x20 Flesch Reading Ease       56.33                    3:82  67.01\n\
+         \x20 Flesch-Kincaid Grade      7.66                     3:82  6.02\n\
+         \x20 Gunning Fog               10.44                    3:82  9.06\n\
+         \x20 sentence length           11                       3:82  8.47\n\
+         \x20 mean dependency distance  absent (no parse)        -     absent (no parse)\n\
+         \x20 tree depth                absent (no parse)        -     -\n\
+         \x20 subordinate clauses       absent (no parse)        -     -\n\
+         \x20 center-embedding          absent (no parse)        -     -\n\
+         \x20 nominalization ratio      0.093 (10 of 107 words)  3:82  0.079 (10 of 127 words)\n\
+         \x20 passive voice             -                        -     absent (no parse)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("{NO_MODEL}\n")
+    );
+}
+
 /// Given `tests/fixtures/passages.md` (127 words in 15 sentences; its worst FRE, FKGL and Fog in
 /// the passage from 3:82 to 11:20, its worst nominalization ratio in the coverage passage) and no
 /// model

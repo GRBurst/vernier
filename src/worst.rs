@@ -104,10 +104,12 @@ fn p90_rank(harder: Harder, n: usize) -> usize {
 }
 
 /// Which value of a metric's candidates a report shows (delta 001 M7): its worst (the default)
-/// or its 90th percentile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// or its 90th percentile. Its values name `analyze --aggregate`'s (a derive; no I/O).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Aggregate {
+    /// The hardest-to-read passage or sentence.
     Worst,
+    /// The 90th percentile: the value at the hard-side 90 % rank.
     P90,
 }
 

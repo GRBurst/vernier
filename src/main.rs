@@ -41,7 +41,7 @@ fn main() -> ExitCode {
         }
     };
     let (args, mode) = match cli.command {
-        Command::Analyze(args) => (args, Mode::Analyze),
+        Command::Analyze(analyze) => (analyze.args, Mode::Analyze(analyze.aggregate)),
         Command::Check(args) => (args, Mode::Check),
     };
     let mut err = io::stderr().lock();
@@ -94,11 +94,22 @@ fn say<E: Write>(err: &mut E, message: impl Display) {
     let _unreported = writeln!(err, "{message}");
 }
 
-/// Which command runs: `analyze` reports, `check` lints.
+/// Which command runs: `analyze` reports the aggregate it was given, `check` lints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Analyze,
+    Analyze(Aggregate),
     Check,
+}
+
+impl Mode {
+    /// The aggregate the summaries hold: `analyze`'s, and for `check` the worst, which its exit
+    /// code judges.
+    fn aggregate(self) -> Aggregate {
+        match self {
+            Self::Analyze(aggregate) => aggregate,
+            Self::Check => Aggregate::Worst,
+        }
+    }
 }
 
 /// What became of one file named on the command line.
@@ -178,7 +189,7 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
         outcomes.push(outcome);
     }
     if args.format == OutputFormat::Json {
-        outcomes.push(print_document(&reports, out, err)?);
+        outcomes.push(print_document(mode.aggregate(), &reports, out, err)?);
     }
     out.flush()?;
     Ok(outcomes)
@@ -246,7 +257,7 @@ fn process<P: SentenceParser, E: Write>(
             return (FileOutcome::Unreadable, None);
         }
     };
-    let report = match examine(args, path, &source, parser) {
+    let report = match examine(args, mode.aggregate(), path, &source, parser) {
         Ok(report) => report,
         Err(cause) => {
             say(
@@ -261,15 +272,16 @@ fn process<P: SentenceParser, E: Write>(
     }
     let outcome = match mode {
         Mode::Check if !report.diagnostics.is_empty() => FileOutcome::Flagged,
-        Mode::Analyze | Mode::Check => FileOutcome::Clean,
+        Mode::Analyze(_) | Mode::Check => FileOutcome::Clean,
     };
     (outcome, Some((source, report)))
 }
 
-/// The summary and the diagnostics of one file under the command line's thresholds, with every
-/// sentence parsed once by `parser` when there is one.
+/// The summary (of `aggregate`) and the diagnostics of one file under the command line's
+/// thresholds, with every sentence parsed once by `parser` when there is one.
 fn examine<P: SentenceParser>(
     args: &Args,
+    aggregate: Aggregate,
     path: &Path,
     source: &str,
     parser: Option<&mut P>,
@@ -286,8 +298,7 @@ fn examine<P: SentenceParser>(
         Some(parser) => analysis::analyze_parsed(source, format, &thresholds, parser)
             .map_err(ExamineError::Parse)?,
     };
-    let summary =
-        summarize(source, format, &analysis, Aggregate::Worst).map_err(ExamineError::Locate)?;
+    let summary = summarize(source, format, &analysis, aggregate).map_err(ExamineError::Locate)?;
     let diagnostics =
         diagnostic::diagnostics(source, &analysis, &thresholds).map_err(ExamineError::Locate)?;
     Ok(Report {
@@ -372,7 +383,7 @@ fn print_report<W: Write>(
 ) -> io::Result<()> {
     let path = report.path.display().to_string();
     match (mode, format) {
-        (Mode::Analyze, _) => writeln!(out, "{}", render(&report.path, &report.summary)),
+        (Mode::Analyze(_), _) => writeln!(out, "{}", render(&report.path, &report.summary)),
         (Mode::Check, OutputFormat::Compact) => report
             .diagnostics
             .iter()
@@ -388,9 +399,10 @@ fn print_report<W: Write>(
     }
 }
 
-/// Writes the JSON document of `reports` to `out`: `Clean` when written, `Unreadable` (named on
-/// `err`) when it cannot be serialized, or the failed write.
+/// Writes the JSON document of `reports` (naming `aggregate`) to `out`: `Clean` when written,
+/// `Unreadable` (named on `err`) when it cannot be serialized, or the failed write.
 fn print_document<W: Write, E: Write>(
+    aggregate: Aggregate,
     reports: &[Report],
     out: &mut W,
     err: &mut E,
@@ -403,7 +415,7 @@ fn print_document<W: Write, E: Write>(
             diagnostics: &r.diagnostics,
         })
         .collect();
-    match json::document(Aggregate::Worst, &files) {
+    match json::document(aggregate, &files) {
         Ok(document) => writeln!(out, "{document}").map(|()| FileOutcome::Clean),
         Err(cause) => {
             say(
@@ -468,7 +480,7 @@ mod tests {
             .into_iter()
             .chain(files.iter().map(|f| f.as_os_str().to_owned()));
         match Cli::try_parse_from(line).unwrap().command {
-            Command::Analyze(args) => (args, Mode::Analyze),
+            Command::Analyze(analyze) => (analyze.args, Mode::Analyze(analyze.aggregate)),
             Command::Check(args) => (args, Mode::Check),
         }
     }
@@ -725,7 +737,13 @@ mod tests {
             pieces: 7,
             calls: 0,
         };
-        let Ok(report) = examine(&args(), Path::new("x.md"), SOURCE, Some(&mut parser)) else {
+        let Ok(report) = examine(
+            &args(),
+            Aggregate::Worst,
+            Path::new("x.md"),
+            SOURCE,
+            Some(&mut parser),
+        ) else {
             panic!("examine failed");
         };
         assert_eq!(report.summary.counts.sentences, 3);
@@ -748,7 +766,13 @@ mod tests {
             pieces: 7,
             calls: 0,
         };
-        let Ok(report) = examine(&args(), Path::new("x.md"), SOURCE, Some(&mut parser)) else {
+        let Ok(report) = examine(
+            &args(),
+            Aggregate::Worst,
+            Path::new("x.md"),
+            SOURCE,
+            Some(&mut parser),
+        ) else {
             panic!("examine failed");
         };
         let notices: Vec<String> = report
@@ -777,7 +801,13 @@ mod tests {
             pieces: 0,
             calls: 0,
         };
-        let Err(err) = examine(&args(), Path::new("x.md"), SOURCE, Some(&mut parser)) else {
+        let Err(err) = examine(
+            &args(),
+            Aggregate::Worst,
+            Path::new("x.md"),
+            SOURCE,
+            Some(&mut parser),
+        ) else {
             panic!("examine succeeded");
         };
         assert_eq!(
