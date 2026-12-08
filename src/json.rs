@@ -103,10 +103,12 @@ impl MetricsJson {
             ),
             sentence_length: SentenceMetricJson::of(
                 &w.sentence_length,
+                0,
                 score(|r| r.average_sentence_length),
             ),
             mean_dependency_distance: SentenceMetricJson::of(
                 &w.mean_dependency_distance,
+                0.0,
                 s.mean_dependency_distance.ok(),
             ),
             tree_depth: ParseOnlyMetricJson::of(&w.tree_depth),
@@ -178,9 +180,12 @@ struct SentenceMetricJson<W> {
     whole_file: Option<f64>,
 }
 
-impl<W: Copy + Default> SentenceMetricJson<W> {
-    fn of(worst: &MetricWorst<W, Span>, whole_file: Option<f64>) -> Self {
-        let (worst, at) = worst_and_span(worst, |x| Some(*x), W::default());
+impl<W: Copy> SentenceMetricJson<W> {
+    // why: sentence length and MDD never lack a candidate (P13, P15: no sentences or no content
+    // dependency is an absence); `MetricWorst` can still say so, and then reads `zero` as every
+    // metric without a candidate does.
+    fn of(worst: &MetricWorst<W, Span>, zero: W, whole_file: Option<f64>) -> Self {
+        let (worst, at) = worst_and_span(worst, |x| Some(*x), zero);
         Self {
             worst,
             line: at.map(|a| a.start.line()),

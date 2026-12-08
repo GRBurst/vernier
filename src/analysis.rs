@@ -215,8 +215,10 @@ pub fn analyze_parsed<P: Parser>(
     })
 }
 
-/// The summed counts of every sentence of `source`, read as `format`.
-pub fn surface_counts(source: &str, format: SourceFormat) -> SurfaceCounts {
+/// The summed counts of every sentence of `source`, read as `format`: a test oracle for the
+/// file's totals, apart from the analysis.
+#[cfg(test)]
+pub(crate) fn surface_counts(source: &str, format: SourceFormat) -> SurfaceCounts {
     let Ok(counts) = each_sentence::<_, Infallible>(source, format, |s| Ok(sentence_counts(s)));
     counts.into_iter().sum()
 }
@@ -250,19 +252,6 @@ impl Outcome {
             Self::Parsed(parsed) => Syntax::Parsed(parsed.syntax),
         }
     }
-}
-
-/// The summed surface nominalizations and words of every sentence of `source`, read as `format`;
-/// the same count `analyze` gives the file.
-pub fn file_nominalizations(source: &str, format: SourceFormat) -> NominalizationCount {
-    let stoplist = Stoplist::committed();
-    let Ok(counts) = each_sentence::<_, Infallible>(source, format, |s| {
-        Ok(NominalizationCount {
-            nominalizations: surface_nominalizations(words(s.text()), &stoplist),
-            words: sentence_counts(s).words,
-        })
-    });
-    counts.into_iter().sum()
 }
 
 /// The analysis of `source`, with `parse` giving each sentence's outcome (`Unparsed` when there

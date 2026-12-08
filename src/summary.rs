@@ -10,7 +10,7 @@ use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
 use crate::block::Block;
 use crate::nominalization::NominalizationCount;
 use crate::position::{LineIndex, Position, PositionError};
-use crate::prose::{SourceFormat, blocks, prose};
+use crate::prose::{SourceFormat, blocks};
 use crate::readability::{Readability, SurfaceCounts};
 use crate::words::count_words;
 use crate::worst::{MetricWorst, PassageWorsts, SentenceWorsts, passage_worsts, sentence_worsts};
@@ -49,22 +49,23 @@ pub struct PassiveVoice {
     pub sentences_with_passive: usize,
 }
 
-/// The passive voice of `file`'s parsed sentences, absent when none was parsed, and their number.
+/// The passive voice of `file`: its passives (absent as `file.passives` is), the parsed sentences
+/// holding one, and the number of parsed sentences.
 pub fn passive_voice(file: &FileAnalysis) -> (Option<PassiveVoice>, usize) {
     let parsed: Vec<&SentenceSyntax> = file
         .sentences
         .iter()
         .filter_map(|s| s.syntax.parsed())
         .collect();
-    let voice = (!parsed.is_empty()).then(|| PassiveVoice {
-        passives: parsed.iter().map(|s| s.passives.len()).sum(),
+    let voice = file.passives.map(|passives| PassiveVoice {
+        passives,
         sentences_with_passive: parsed.iter().filter(|s| !s.passives.is_empty()).count(),
     });
     (voice, parsed.len())
 }
 
-/// Counts the prose spans of `source` and the words of its block prose (so inline markup inside a
-/// word splits no word), and takes the counts, scores, nominalizations, mean dependency distance
+/// Counts the words of `source`'s block prose (so inline markup inside a word splits no word),
+/// and takes the prose spans, counts, scores, nominalizations, mean dependency distance
 /// and passives from `file`, the analysis of `source` read as `format` (with or without a parse;
 /// this adds no parse), with each metric's worst unit located in `source`.
 pub fn summarize(
@@ -75,7 +76,7 @@ pub fn summarize(
     let (voice, parsed_sentences) = passive_voice(file);
     let index = LineIndex::new(source);
     Ok(FileSummary {
-        spans: prose(source, format).len(),
+        spans: file.spans,
         words: blocks(source, format)
             .iter()
             .map(|spans| count_words(Block::from_spans(spans).text()))
@@ -207,7 +208,11 @@ fn row_cells(summary: &FileSummary) -> [[String; 3]; 13] {
         metric_cells(&s.tree_depth, integer, NOTHING.to_owned()),
         metric_cells(&s.subordinate_clauses, integer, NOTHING.to_owned()),
         metric_cells(&s.center_embedding, integer, NOTHING.to_owned()),
-        ratio_cells(&p.nominalization_ratio, summary.nominalizations),
+        metric_cells(
+            &p.nominalization_ratio,
+            worst_ratio,
+            render_nominalizations(summary.nominalizations),
+        ),
         count_cells(passive_voice_cell(summary)),
     ]
 }
@@ -251,17 +256,13 @@ fn metric_cells<T>(
     [value, at, whole]
 }
 
-/// The ratio's cells: a worst ratio that names no passage reads `0.000`, without a count.
-fn ratio_cells(
-    worst: &MetricWorst<NominalizationCount, Span>,
-    whole: NominalizationCount,
-) -> [String; 3] {
-    let whole = render_nominalizations(whole);
-    match worst {
-        MetricWorst::Found { at: None, .. } => ["0.000".to_owned(), NOTHING.to_owned(), whole],
-        MetricWorst::Found { at: Some(_), .. }
-        | MetricWorst::Absent(_)
-        | MetricWorst::NoCandidate => metric_cells(worst, |n| render_nominalizations(*n), whole),
+/// A worst ratio: three decimals with its count; a ratio of 0, which names no passage, `0.000`
+/// without a count.
+fn worst_ratio(n: &NominalizationCount) -> String {
+    if n.nominalizations == 0 {
+        "0.000".to_owned()
+    } else {
+        render_nominalizations(*n)
     }
 }
 
@@ -316,7 +317,7 @@ pub fn render(path: &Path, summary: &FileSummary) -> String {
 
 fn render_nominalizations(n: NominalizationCount) -> String {
     n.ratio().map_or_else(
-        || "absent (no words)".to_owned(),
+        || absent(Absence::NoWords),
         |ratio| format!("{ratio:.3} ({} of {} words)", n.nominalizations, n.words),
     )
 }
@@ -325,6 +326,7 @@ fn render_nominalizations(n: NominalizationCount) -> String {
 mod tests {
     use super::*;
     use crate::analysis::{analyze, surface_counts};
+    use crate::prose::prose;
     use crate::readability::readability;
     use proptest::prelude::*;
 
@@ -761,7 +763,7 @@ mod tests {
     /// When its summary takes the parse
     /// Then the summary counts 3, and the parse's distance and passives are present
     #[test]
-    fn with_parse_counts_the_parsed_nominalizations() {
+    fn summarize_counts_the_parsed_nominalizations() {
         let surface = unparsed(crate::testing::NOMZ_TEXT);
         let summary = summarize(
             crate::testing::NOMZ_TEXT,
@@ -1154,8 +1156,12 @@ mod tests {
             let (p, w, c) = (&s.worst_passages, &s.worst_sentences, s.counts);
             let two = |v: &f64, _: Option<Span>| format!("{v:.2}");
             let int = |v: &usize, _: Option<Span>| v.to_string();
-            let ratio = |n: &NominalizationCount, at: Option<Span>| {
-                at.map_or_else(|| "0.000".to_owned(), |_| counted(*n))
+            let ratio = |n: &NominalizationCount, _: Option<Span>| {
+                if n.nominalizations == 0 {
+                    "0.000".to_owned()
+                } else {
+                    counted(*n)
+                }
             };
             let score = |pick: fn(&Readability) -> f64| {
                 s.readability.map_or_else(
