@@ -416,20 +416,8 @@ fn print_run<W: Write>(
     reports: &[Report],
     out: &mut W,
 ) -> io::Result<()> {
-    let paths: Vec<String> = reports
-        .iter()
-        .map(|r| r.path.display().to_string())
-        .collect();
-    let files: Vec<RunFile<'_>> = reports
-        .iter()
-        .zip(&paths)
-        .map(|(r, path)| RunFile {
-            path,
-            analysis: &r.analysis,
-            summary: &r.summary,
-            units: &r.units,
-        })
-        .collect();
+    let paths = paths_of(reports);
+    let files = run_files(reports, &paths);
     match (mode, format) {
         (Mode::Analyze(aggregate), OutputFormat::Text | OutputFormat::Compact) => {
             summarize_run(&files, aggregate)
@@ -439,7 +427,29 @@ fn print_run<W: Write>(
     }
 }
 
-/// Writes the JSON document of `reports` (naming `aggregate`) to `out`: `Clean` when written,
+/// Each report's path as printed.
+fn paths_of(reports: &[Report]) -> Vec<String> {
+    reports
+        .iter()
+        .map(|r| r.path.display().to_string())
+        .collect()
+}
+
+/// The reports as the run's files, each under its path as printed.
+fn run_files<'a>(reports: &'a [Report], paths: &'a [String]) -> Vec<RunFile<'a>> {
+    reports
+        .iter()
+        .zip(paths)
+        .map(|(r, path)| RunFile {
+            path,
+            analysis: &r.analysis,
+            summary: &r.summary,
+            units: &r.units,
+        })
+        .collect()
+}
+
+/// Writes the JSON document of `reports` and their run (naming `aggregate`) to `out`: `Clean` when written,
 /// `Unreadable` (named on `err`) when it cannot be serialized, or the failed write.
 fn print_document<W: Write, E: Write>(
     aggregate: Aggregate,
@@ -447,15 +457,18 @@ fn print_document<W: Write, E: Write>(
     out: &mut W,
     err: &mut E,
 ) -> io::Result<FileOutcome> {
+    let paths = paths_of(reports);
     let files: Vec<FileReport<'_>> = reports
         .iter()
-        .map(|r| FileReport {
-            path: r.path.display().to_string(),
+        .zip(&paths)
+        .map(|(r, path)| FileReport {
+            path: path.clone(),
             summary: &r.summary,
             diagnostics: &r.diagnostics,
         })
         .collect();
-    match json::document(aggregate, &files) {
+    let run = summarize_run(&run_files(reports, &paths), aggregate);
+    match json::document(aggregate, &files, run.as_ref()) {
         Ok(document) => writeln!(out, "{document}").map(|()| FileOutcome::Clean),
         Err(cause) => {
             say(

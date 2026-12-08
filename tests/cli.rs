@@ -1024,6 +1024,59 @@ fn analyze_json_prints_the_long_fixtures_fkgl_object() {
     );
 }
 
+/// Given `long.md` and `passages.md`
+/// When `vernier analyze --format json` runs on both, with each aggregate, and `check --format
+/// json` on `long.md` alone
+/// Then `run` holds 2 files, the run's sentence length 30 at long.md 3:20 with its path and the
+/// whole run's 164/18, the FKGL passage in passages.md ending at 11:20, the same object keyed
+/// `p90` under `--aggregate p90`; one file's document has `run` null and `aggregate` `worst`
+/// (W10, M7 criterion 4)
+#[test]
+fn analyze_json_holds_the_run_of_two_files() {
+    let (long, passages) = (fixture("long.md"), fixture("passages.md"));
+    let (code, value) = json(&["analyze", "--format", "json"], &[&long, &passages]);
+    assert_eq!(code, Some(0));
+    let run = &value["run"];
+    assert_eq!(run["files"], 2);
+    let length = |key: &str| {
+        serde_json::json!({
+            key: 30,
+            "path": long.display().to_string(),
+            "line": 3,
+            "column": 20,
+            "whole_run": 164.0 / 18.0
+        })
+    };
+    assert_eq!(run["metrics"]["sentence_length"], length("worst"));
+    let fkgl = &run["metrics"]["flesch_kincaid_grade"];
+    assert_eq!(fkgl["path"], passages.display().to_string());
+    assert_eq!(
+        (&fkgl["end_line"], &fkgl["end_column"]),
+        (&serde_json::json!(11), &serde_json::json!(20))
+    );
+    let (_, p90) = json(
+        &["analyze", "--format", "json", "--aggregate", "p90"],
+        &[&long, &passages],
+    );
+    assert_eq!(p90["run"]["metrics"]["sentence_length"], length("p90"));
+    let (_, one) = json(&["check", "--format", "json"], &[&long]);
+    assert_eq!(one["run"], serde_json::Value::Null);
+    assert_eq!(one["aggregate"], "worst");
+}
+
+/// Given the long-sentence file and the sample file
+/// When `vernier check --format json` runs on both
+/// Then its document holds their run as analyze's does: `run.files` 2, under `aggregate`
+/// `worst` (M7 criterion 4)
+#[test]
+fn check_json_holds_the_run_of_two_files() {
+    let (long, sample) = (fixture("long.md"), fixture("sample.md"));
+    let (code, value) = json(&["check", "--format", "json"], &[&long, &sample]);
+    assert_eq!(code, Some(1));
+    assert_eq!(value["run"]["files"], 2);
+    assert_eq!(value["aggregate"], "worst");
+}
+
 /// Given the long-sentence file, the sample file and a missing file
 /// When `analyze` and `check` run with `--format json`
 /// Then analyze exits 0 even with a diagnostic, check exits 1 on the long file and 0 on the

@@ -7,7 +7,7 @@ use crate::diagnostic::{CODE, Diagnostic, FlagMessage, TITLE};
 use crate::nominalization::NominalizationCount;
 use crate::position::Position;
 use crate::readability::Readability;
-use crate::summary::{FileSummary, Span, Summary};
+use crate::summary::{FileSummary, RunSpan, RunSummary, Span, Summary};
 use crate::worst::{Aggregate, MetricWorst};
 
 /// The version of the document's schema.
@@ -26,11 +26,13 @@ pub struct FileReport<'a> {
 pub fn document(
     aggregate: Aggregate,
     files: &[FileReport<'_>],
+    run: Option<&RunSummary<'_>>,
 ) -> Result<String, serde_json::Error> {
     let document = Document {
         schema_version: SCHEMA_VERSION,
         aggregate: aggregate.label(),
         files: files.iter().map(FileJson::of).collect(),
+        run: run.map(RunJson::of),
     };
     serde_json::to_string_pretty(&document)
 }
@@ -40,6 +42,24 @@ struct Document<'a> {
     schema_version: u32,
     aggregate: &'static str,
     files: Vec<FileJson<'a>>,
+    run: Option<RunJson<'a>>,
+}
+
+/// The run of two or more files (M7 criterion 4): how many, and its metrics as a file's with the
+/// path of each value's unit and `whole_run`.
+#[derive(Serialize)]
+struct RunJson<'a> {
+    files: usize,
+    metrics: MetricsJson<RunStartJson<'a>>,
+}
+
+impl<'a> RunJson<'a> {
+    fn of(run: &RunSummary<'a>) -> Self {
+        Self {
+            files: run.files,
+            metrics: MetricsJson::of(&run.metrics, WholeJson::Run),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -159,11 +179,13 @@ impl<W> ValueJson<W> {
     }
 }
 
-/// The whole-file value under its key.
+/// The whole-file or whole-run value under its key.
 #[derive(Serialize)]
 enum WholeJson {
     #[serde(rename = "whole_file")]
     File(Option<f64>),
+    #[serde(rename = "whole_run")]
+    Run(Option<f64>),
 }
 
 /// A file's unit's start: its line and column.
@@ -173,7 +195,15 @@ struct FileStartJson {
     column: Option<usize>,
 }
 
-/// How a unit's location is written: its start and its end.
+/// A run's unit's start: its file's path, line and column.
+#[derive(Serialize)]
+struct RunStartJson<'a> {
+    path: Option<&'a str>,
+    line: Option<usize>,
+    column: Option<usize>,
+}
+
+/// How a unit's location is written: its start (with its path in a run) and its end.
 trait Place: Copy {
     type Start: Serialize;
     fn start(at: Option<Self>) -> Self::Start;
@@ -190,6 +220,20 @@ impl Place for Span {
     }
     fn end(at: Option<Self>) -> Option<Position> {
         at.map(|a| a.end)
+    }
+}
+
+impl<'a> Place for RunSpan<'a> {
+    type Start = RunStartJson<'a>;
+    fn start(at: Option<Self>) -> RunStartJson<'a> {
+        RunStartJson {
+            path: at.map(|a| a.path),
+            line: at.map(|a| a.span.start.line()),
+            column: at.map(|a| a.span.start.column()),
+        }
+    }
+    fn end(at: Option<Self>) -> Option<Position> {
+        at.map(|a| a.span.end)
     }
 }
 
@@ -342,10 +386,10 @@ mod tests {
     use crate::analysis::{Thresholds, analyze};
     use crate::diagnostic::diagnostics;
     use crate::prose::SourceFormat;
-    use crate::summary::{Span, summarize};
+    use crate::summary::{RunSpan, Span, summarize, summarize_run};
     use crate::testing::{
         EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT, ProjectedRoots,
-        any_file_summary, markdown_document, tokens_from_conllu,
+        any_file_summary, any_run, markdown_document, measured_run, run_files, tokens_from_conllu,
     };
     use crate::worst::{Aggregate, MetricWorst};
     use proptest::prelude::*;
@@ -368,7 +412,7 @@ mod tests {
     }
 
     fn parsed_as(aggregate: Aggregate, files: &[FileReport<'_>]) -> Value {
-        serde_json::from_str(&document(aggregate, files).unwrap()).unwrap()
+        serde_json::from_str(&document(aggregate, files, None).unwrap()).unwrap()
     }
 
     fn parsed(files: &[FileReport<'_>]) -> Value {
@@ -553,13 +597,59 @@ mod tests {
         keys
     }
 
+    /// How the oracle writes a unit's place: its start's keys (a file's `line`, `column`; a run's
+    /// `path`, `line`, `column`), its end, and the key of the whole value.
+    struct Places<L> {
+        start: fn(Option<&L>) -> Value,
+        end: fn(Option<&L>) -> Option<Position>,
+        whole: &'static str,
+    }
+
+    /// A file's places (M6 P22).
+    const FILE: Places<Span> = Places {
+        start: |at| json!({"line": at.map(|a| a.start.line()), "column": at.map(|a| a.start.column())}),
+        end: |at| at.map(|a| a.end),
+        whole: "whole_file",
+    };
+
+    /// A run's places: the file's path beside line and column, `whole_run` (P22).
+    fn run_places<'a>() -> Places<RunSpan<'a>> {
+        Places {
+            start: |at| {
+                json!({
+                    "path": at.map(|a| a.path),
+                    "line": at.map(|a| a.span.start.line()),
+                    "column": at.map(|a| a.span.start.column()),
+                })
+            },
+            end: |at| at.map(|a| a.span.end),
+            whole: "whole_run",
+        }
+    }
+
+    /// The objects `parts` merged into one, in order.
+    fn object(parts: Vec<Value>) -> Value {
+        let mut merged = serde_json::Map::new();
+        for part in parts {
+            merged.extend(part.as_object().cloned().unwrap_or_default());
+        }
+        Value::Object(merged)
+    }
+
+    /// The whole value `{whole: value}` under the places' key.
+    fn whole_of<L>(places: &Places<L>, value: Option<f64>) -> Value {
+        let mut object = serde_json::Map::new();
+        object.insert(places.whole.to_owned(), number_or_null(value));
+        Value::Object(object)
+    }
+
     /// A worst value's `worst` (written by `value`, `zero` without a candidate, null when absent)
-    /// and its unit's span.
-    fn worst_of<T>(
-        worst: &MetricWorst<T, Span>,
+    /// and its unit's place.
+    fn worst_of<T, L: Copy>(
+        worst: &MetricWorst<T, L>,
         value: impl Fn(&T) -> Value,
         zero: Value,
-    ) -> (Value, Option<Span>) {
+    ) -> (Value, Option<L>) {
         match worst {
             MetricWorst::Absent(_) => (Value::Null, None),
             MetricWorst::NoCandidate => (zero, None),
@@ -576,61 +666,58 @@ mod tests {
         Value::Object(object)
     }
 
-    fn passage_metric<T>(
+    fn passage_metric<T, L: Copy>(
         key: &str,
-        worst: &MetricWorst<T, Span>,
+        places: &Places<L>,
+        worst: &MetricWorst<T, L>,
         value: impl Fn(&T) -> Value,
-        whole_file: Option<f64>,
+        whole: Option<f64>,
     ) -> Value {
         let (worst, at) = worst_of(worst, value, Value::from(0.0));
+        let end = (places.end)(at.as_ref());
         keyed(
             key,
             worst,
-            json!({
-                "line": at.map(|a| a.start.line()),
-                "column": at.map(|a| a.start.column()),
-                "end_line": at.map(|a| a.end.line()),
-                "end_column": at.map(|a| a.end.column()),
-                "whole_file": whole_file,
-            }),
+            object(vec![
+                (places.start)(at.as_ref()),
+                json!({
+                    "end_line": end.map(|e| e.line()),
+                    "end_column": end.map(|e| e.column()),
+                }),
+                whole_of(places, whole),
+            ]),
         )
     }
 
-    fn sentence_metric<T>(
+    fn sentence_metric<T, L: Copy>(
         key: &str,
-        worst: &MetricWorst<T, Span>,
+        places: &Places<L>,
+        worst: &MetricWorst<T, L>,
         value: impl Fn(&T) -> Value,
         zero: Value,
-        whole_file: Option<f64>,
+        whole: Option<f64>,
     ) -> Value {
         let (worst, at) = worst_of(worst, value, zero);
         keyed(
             key,
             worst,
-            json!({
-                "line": at.map(|a| a.start.line()),
-                "column": at.map(|a| a.start.column()),
-                "whole_file": whole_file,
-            }),
+            object(vec![(places.start)(at.as_ref()), whole_of(places, whole)]),
         )
     }
 
     /// A sentence metric without a whole-file value: tree depth, clauses, center-embedding.
-    fn parse_only_metric(key: &str, worst: &MetricWorst<usize, Span>) -> Value {
+    fn parse_only_metric<L: Copy>(
+        key: &str,
+        places: &Places<L>,
+        worst: &MetricWorst<usize, L>,
+    ) -> Value {
         let (worst, at) = worst_of(worst, |n| Value::from(*n), Value::from(0u64));
-        keyed(
-            key,
-            worst,
-            json!({
-                "line": at.map(|a| a.start.line()),
-                "column": at.map(|a| a.start.column()),
-            }),
-        )
+        keyed(key, worst, (places.start)(at.as_ref()))
     }
 
-    /// `metrics` as P22 states it for the summary `s`, each metric's value under the summary's
-    /// aggregate (M7 criterion 2, P10).
-    fn expected_metrics(s: &FileSummary) -> Value {
+    /// `metrics` as P22 states it for the summary `s` written with `places` (M6 P22 for a file,
+    /// M7 P22 for a run), each metric's value under the summary's aggregate (M7 criterion 2, P10).
+    fn expected_metrics<L: Copy>(s: &Summary<L>, places: &Places<L>) -> Value {
         let key = s.aggregate.label();
         let score = |pick: fn(&Readability) -> f64| s.readability.as_ref().map(pick);
         let (p, w) = (&s.worst_passages, &s.worst_sentences);
@@ -643,15 +730,15 @@ mod tests {
             "sentences": s.counts.sentences,
             "syllables": s.counts.syllables,
             "complex_words": s.counts.complex_words,
-            "flesch_reading_ease": passage_metric(key, &p.flesch_reading_ease, number, score(|r| r.flesch_reading_ease)),
-            "flesch_kincaid_grade": passage_metric(key, &p.flesch_kincaid_grade, number, score(|r| r.flesch_kincaid_grade)),
-            "gunning_fog": passage_metric(key, &p.gunning_fog, number, score(|r| r.gunning_fog)),
-            "sentence_length": sentence_metric(key, &w.sentence_length, count, Value::from(0u64), score(|r| r.average_sentence_length)),
-            "mean_dependency_distance": sentence_metric(key, &w.mean_dependency_distance, number, Value::from(0.0), s.mean_dependency_distance.ok()),
-            "tree_depth": parse_only_metric(key, &w.tree_depth),
-            "subordinate_clauses": parse_only_metric(key, &w.subordinate_clauses),
-            "center_embedding": parse_only_metric(key, &w.center_embedding),
-            "nominalization_ratio": passage_metric(key, &p.nominalization_ratio, ratio, s.nominalizations.ratio()),
+            "flesch_reading_ease": passage_metric(key, places, &p.flesch_reading_ease, number, score(|r| r.flesch_reading_ease)),
+            "flesch_kincaid_grade": passage_metric(key, places, &p.flesch_kincaid_grade, number, score(|r| r.flesch_kincaid_grade)),
+            "gunning_fog": passage_metric(key, places, &p.gunning_fog, number, score(|r| r.gunning_fog)),
+            "sentence_length": sentence_metric(key, places, &w.sentence_length, count, Value::from(0u64), score(|r| r.average_sentence_length)),
+            "mean_dependency_distance": sentence_metric(key, places, &w.mean_dependency_distance, number, Value::from(0.0), s.mean_dependency_distance.ok()),
+            "tree_depth": parse_only_metric(key, places, &w.tree_depth),
+            "subordinate_clauses": parse_only_metric(key, places, &w.subordinate_clauses),
+            "center_embedding": parse_only_metric(key, places, &w.center_embedding),
+            "nominalization_ratio": passage_metric(key, places, &p.nominalization_ratio, ratio, s.nominalizations.ratio()),
             "nominalizations": s.nominalizations.nominalizations,
             "passives": s.passive_voice.map(|v| v.passives),
             "sentences_with_passive": s.passive_voice.map(|v| v.sentences_with_passive),
@@ -661,10 +748,19 @@ mod tests {
 
     /// P22's metrics half: `m` holds the 18 keys, each as the summary `s` gives it.
     fn metrics_law(m: &Value, s: &FileSummary) -> Result<(), TestCaseError> {
+        metrics_law_with(m, s, &FILE)
+    }
+
+    /// `m` holds the 18 keys, each as the summary `s` written with `places` gives it.
+    fn metrics_law_with<L: Copy>(
+        m: &Value,
+        s: &Summary<L>,
+        places: &Places<L>,
+    ) -> Result<(), TestCaseError> {
         let mut keys = KEYS.to_vec();
         keys.sort_unstable();
         prop_assert_eq!(sorted_keys(m), keys);
-        prop_assert_eq!(m, &expected_metrics(s));
+        prop_assert_eq!(m, &expected_metrics(s, places));
         Ok(())
     }
 
@@ -711,6 +807,32 @@ mod tests {
             prop_assert_eq!(&value["aggregate"], &Value::from(a.label()));
             prop_assert_eq!(&value["schema_version"], &Value::from(2));
             metrics_law(&value["files"][0]["metrics"], &s)?;
+        }
+
+        /// Given runs of 0 to 4 files and an aggregate
+        /// When their JSON document is written with the run's summary
+        /// Then `run` is null exactly below two files; else it holds `files`, the file count, and
+        /// `metrics` with the 18 keys, each metric object a file's with `whole_run` in place of
+        /// `whole_file` and the unit's `path` beside its `line` and `column`, null exactly when
+        /// the line is (P22)
+        #[test]
+        fn the_document_holds_the_run_of_two_or_more_files(run in any_run(), p90 in any::<bool>()) {
+            let a = if p90 { Aggregate::P90 } else { Aggregate::Worst };
+            let measured = measured_run(&run, a)?;
+            let files = run_files(&run, &measured);
+            let summary = summarize_run(&files, a);
+            let reports: Vec<FileReport<'_>> = files
+                .iter()
+                .map(|f| FileReport { path: f.path.to_owned(), summary: f.summary, diagnostics: &[] })
+                .collect();
+            let value: Value = serde_json::from_str(&document(a, &reports, summary.as_ref()).unwrap()).unwrap();
+            let in_document = &value["run"];
+            prop_assert_eq!(in_document.is_null(), run.len() < 2);
+            if let Some(r) = &summary {
+                prop_assert_eq!(sorted_keys(in_document), vec!["files", "metrics"]);
+                prop_assert_eq!(&in_document["files"], &Value::from(run.len()));
+                metrics_law_with(&in_document["metrics"], &r.metrics, &run_places())?;
+            }
         }
     }
 
