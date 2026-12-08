@@ -25,16 +25,62 @@ fn model() -> Option<OsString> {
 }
 
 /// Runs `vernier` with `--model-path model` on `sample.md`.
+fn vernier(args: &[&str], model: &OsString) -> Output {
+    vernier_on(args, model, "sample.md")
+}
+
+/// Runs `vernier` with `--model-path model` on the fixture `name`.
 // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
 #[allow(clippy::unwrap_used)]
-fn vernier(args: &[&str], model: &OsString) -> Output {
+fn vernier_on(args: &[&str], model: &OsString, name: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vernier"))
         .args(args)
         .arg("--model-path")
         .arg(model)
-        .arg(fixture("sample.md"))
+        .arg(fixture(name))
         .output()
         .unwrap()
+}
+
+/// The `worst` and `at` cells of the table row of `name` in `stdout`, if the row is there: a
+/// row's cells hold no two spaces in a row, so two spaces part them.
+fn worst_and_at<'a>(stdout: &'a str, name: &str) -> Option<[&'a str; 2]> {
+    stdout.lines().find_map(|line| {
+        let mut parts = line
+            .split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty());
+        (parts.next() == Some(name)).then_some(())?;
+        Some([parts.next()?, parts.next()?])
+    })
+}
+
+/// The worst syntax of the M3a example sentence: the table's label, the JSON key and the value.
+const EXAMPLE_SYNTAX: [(&str, &str, u64); 3] = [
+    ("tree depth", "tree_depth", 4),
+    ("subordinate clauses", "subordinate_clauses", 1),
+    ("center-embedding", "center_embedding", 8),
+];
+
+/// Given `example.md`, whose only line is the M3a example sentence, and the model
+/// When `vernier analyze` runs on it in JSON and in text
+/// Then its worst tree depth is 4, worst subordinate clauses 1 and worst center-embedding 8,
+/// each at line 1, column 1 (`1:1` in the table) (M6 criterion 11)
+#[test]
+fn the_examples_worst_syntax_is_at_its_first_character() {
+    let Some(model) = model() else { return };
+    let json = vernier_on(&["analyze", "--format", "json"], &model, "example.md");
+    let json = String::from_utf8_lossy(&json.stdout);
+    let document: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let text = vernier_on(&["analyze"], &model, "example.md");
+    let text = String::from_utf8_lossy(&text.stdout);
+    for (label, key, worst) in EXAMPLE_SYNTAX {
+        let expected = serde_json::json!({"worst": worst, "line": 1, "column": 1});
+        assert_eq!(document["files"][0]["metrics"][key], expected, "{json}");
+        let cells = Some([worst.to_string(), "1:1".to_owned()]);
+        let found = worst_and_at(&text, label).map(|c| c.map(str::to_owned));
+        assert_eq!(found, cells, "{text}");
+    }
 }
 
 /// Given the spec's example sentence at line 7 of `sample.md`, and the model
