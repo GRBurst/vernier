@@ -238,6 +238,39 @@ fn analyze_prints_the_long_fixtures_table_exactly() {
     );
 }
 
+/// Given `tests/fixtures/passages.md` (127 words in 15 sentences; its worst FRE, FKGL and Fog in
+/// the passage from 3:82 to 11:20, its worst nominalization ratio in the coverage passage) and no
+/// model
+/// When `vernier analyze tests/fixtures/passages.md` runs
+/// Then it prints M6 criterion 10's table exactly, the no-model notice on stderr, and exits 0
+#[test]
+fn analyze_prints_the_passages_fixtures_table_exactly() {
+    let out = vernier_in_the_crate(&["analyze", "tests/fixtures/passages.md"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "tests/fixtures/passages.md: 5 prose spans, 127 words\n\
+         \x20 metric                    worst                    at    whole file\n\
+         \x20 sentences                 -                        -     15\n\
+         \x20 syllables                 -                        -     197\n\
+         \x20 complex words             -                        -     18\n\
+         \x20 Flesch Reading Ease       56.33                    3:82  67.01\n\
+         \x20 Flesch-Kincaid Grade      7.66                     3:82  6.02\n\
+         \x20 Gunning Fog               10.44                    3:82  9.06\n\
+         \x20 sentence length           30                       9:1   8.47\n\
+         \x20 mean dependency distance  absent (no parse)        -     absent (no parse)\n\
+         \x20 tree depth                absent (no parse)        -     -\n\
+         \x20 subordinate clauses       absent (no parse)        -     -\n\
+         \x20 center-embedding          absent (no parse)        -     -\n\
+         \x20 nominalization ratio      0.093 (10 of 107 words)  3:82  0.079 (10 of 127 words)\n\
+         \x20 passive voice             -                        -     absent (no parse)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("{NO_MODEL}\n")
+    );
+}
+
 /// Given a readable Markdown file and a readable plain-text file
 /// When `vernier analyze` runs on both
 /// Then it prints one summary line per file, in order, and exits 0
