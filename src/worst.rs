@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 use std::ops::Range;
 
-use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
+use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax};
 use crate::nominalization::NominalizationCount;
 use crate::passage::{Passage, passages};
 use crate::readability::{Readability, readability};
@@ -160,26 +160,37 @@ pub struct PassageWorsts<L> {
 /// located by its source range.
 pub fn passage_worsts(file: &FileAnalysis, aggregate: Aggregate) -> PassageWorsts<Range<usize>> {
     let all = passages(&file.sentences);
-    let score = |pick, harder| score_worst(&all, pick, harder, aggregate);
+    let units: Vec<(Range<usize>, &Passage)> =
+        all.iter().map(|p| (p.source_range.clone(), p)).collect();
+    passage_aggregates(&units, aggregate)
+}
+
+/// The aggregate passage of `units` (each located by its `L`) for each passage metric; a run
+/// pools its files' passages here.
+pub fn passage_aggregates<L: Clone>(
+    units: &[(L, &Passage)],
+    aggregate: Aggregate,
+) -> PassageWorsts<L> {
+    let score = |pick, harder| score_worst(units, pick, harder, aggregate);
     PassageWorsts {
         flesch_reading_ease: score(|r| r.flesch_reading_ease, Harder::Lower),
         flesch_kincaid_grade: score(|r| r.flesch_kincaid_grade, Harder::Higher),
         gunning_fog: score(|r| r.gunning_fog, Harder::Higher),
-        nominalization_ratio: ratio_worst(&all, aggregate),
+        nominalization_ratio: ratio_worst(units, aggregate),
     }
 }
 
 /// The aggregate passage by the score `pick` reads, absent without a sentence.
-fn score_worst(
-    all: &[Passage],
+fn score_worst<L: Clone>(
+    units: &[(L, &Passage)],
     pick: fn(&Readability) -> f64,
     harder: Harder,
     aggregate: Aggregate,
-) -> MetricWorst<f64, Range<usize>> {
-    let candidates = all.iter().filter_map(|p| {
+) -> MetricWorst<f64, L> {
+    let candidates = units.iter().filter_map(|(at, p)| {
         Some(Worst {
             value: pick(&readability(p.counts)?),
-            unit: p,
+            unit: at,
         })
     });
     aggregate
@@ -187,30 +198,31 @@ fn score_worst(
         .map_or(MetricWorst::Absent(Absence::NoSentences), |w| {
             MetricWorst::Found {
                 value: w.value,
-                at: Some(w.unit.source_range.clone()),
+                at: Some(w.unit.clone()),
             }
         })
 }
 
 /// The aggregate passage by nominalization ratio (the highest for `Worst`), with its count;
 /// located only when it holds a nominalization; absent without a word.
-fn ratio_worst(
-    all: &[Passage],
+fn ratio_worst<L: Clone>(
+    units: &[(L, &Passage)],
     aggregate: Aggregate,
-) -> MetricWorst<NominalizationCount, Range<usize>> {
-    let candidates = all.iter().filter_map(|p| {
+) -> MetricWorst<NominalizationCount, L> {
+    let candidates = units.iter().filter_map(|(at, p)| {
         Some(Worst {
             value: p.nominalizations.ratio()?,
-            unit: p,
+            unit: (at, p),
         })
     });
     aggregate
         .of(Harder::Higher, candidates)
         .map_or(MetricWorst::Absent(Absence::NoWords), |w| {
-            let count = w.unit.nominalizations;
+            let (at, p) = w.unit;
+            let count = p.nominalizations;
             MetricWorst::Found {
                 value: count,
-                at: (count.nominalizations > 0).then(|| w.unit.source_range.clone()),
+                at: (count.nominalizations > 0).then(|| at.clone()),
             }
         })
 }
@@ -229,18 +241,30 @@ pub struct SentenceWorsts<L> {
 /// The worst sentence of `file` for each sentence metric (its p90 sentence under
 /// `Aggregate::P90`), located by its source range.
 pub fn sentence_worsts(file: &FileAnalysis, aggregate: Aggregate) -> SentenceWorsts<Range<usize>> {
-    let parsed: Vec<(&SentenceSyntax, &Range<usize>)> = file
+    let units: Vec<(Range<usize>, &SentenceAnalysis)> = file
         .sentences
         .iter()
-        .filter_map(|s| Some((s.syntax.parsed()?, &s.source_range)))
+        .map(|s| (s.source_range.clone(), s))
+        .collect();
+    sentence_aggregates(&units, aggregate)
+}
+
+/// The aggregate sentence of `units` (each located by its `L`) for each sentence metric; a run
+/// pools its files' sentences here. Absences follow from the units given: any sentence, any
+/// parsed sentence.
+pub fn sentence_aggregates<L: Clone>(
+    units: &[(L, &SentenceAnalysis)],
+    aggregate: Aggregate,
+) -> SentenceWorsts<L> {
+    let parsed: Vec<(&SentenceSyntax, &L)> = units
+        .iter()
+        .filter_map(|(at, s)| Some((s.syntax.parsed()?, at)))
         .collect();
     let any_parsed = !parsed.is_empty();
     SentenceWorsts {
         sentence_length: highest(
             aggregate,
-            file.sentences
-                .iter()
-                .map(|s| (s.counts.words, &s.source_range)),
+            units.iter().map(|(at, s)| (s.counts.words, at)),
             MetricWorst::Absent(Absence::NoSentences),
             |_| true,
         ),
@@ -289,10 +313,10 @@ fn deepest_embedding(syntax: &SentenceSyntax) -> Option<usize> {
 }
 
 /// `without_candidate` when some sentence was parsed, else absent with `no parse`.
-fn unless_parsed<T>(
+fn unless_parsed<T, L>(
     any_parsed: bool,
-    without_candidate: MetricWorst<T, Range<usize>>,
-) -> MetricWorst<T, Range<usize>> {
+    without_candidate: MetricWorst<T, L>,
+) -> MetricWorst<T, L> {
     if any_parsed {
         without_candidate
     } else {
@@ -302,12 +326,12 @@ fn unless_parsed<T>(
 
 /// The aggregate candidate (the first highest for `Worst`), located at its range when `located`
 /// holds for its value; `without_candidate` when there is none.
-fn highest<'a, T: Ranked>(
+fn highest<'a, T: Ranked, L: Clone + 'a>(
     aggregate: Aggregate,
-    candidates: impl IntoIterator<Item = (T, &'a Range<usize>)>,
-    without_candidate: MetricWorst<T, Range<usize>>,
+    candidates: impl IntoIterator<Item = (T, &'a L)>,
+    without_candidate: MetricWorst<T, L>,
     located: fn(&T) -> bool,
-) -> MetricWorst<T, Range<usize>> {
+) -> MetricWorst<T, L> {
     let candidates = candidates
         .into_iter()
         .map(|(value, unit)| Worst { value, unit });
@@ -1486,6 +1510,506 @@ mod tests {
             assert_eq!(value(&w.sentence_length), 30);
             let text = text_at(source, &w.sentence_length);
             assert!(text.starts_with("This sentence keeps"), "{text}");
+        }
+    }
+
+    mod run_metrics {
+        use super::passage_metrics::analyzed;
+        use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax};
+        use crate::nominalization::NominalizationCount;
+        use crate::passage::{Passage, passages};
+        use crate::readability::{Readability, SurfaceCounts, readability};
+        use crate::testing::{any_file_analysis, markdown_document};
+        use crate::worst::{
+            Aggregate, Harder, MetricWorst, PassageWorsts, SentenceWorsts, Worst, p90,
+            passage_aggregates, passage_worsts, sentence_aggregates, sentence_worsts, worse, worst,
+        };
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+        use std::fmt::Debug;
+        use std::ops::Range;
+
+        /// A unit of a run: its file's index and its source range there.
+        type Tag = (usize, Range<usize>);
+
+        /// 0..=4 synthetic files; in a quarter of the runs the first file comes again at the end.
+        fn files() -> impl Strategy<Value = Vec<FileAnalysis>> {
+            (
+                prop::collection::vec(any_file_analysis(), 0..=4),
+                prop::bool::weighted(0.25),
+            )
+                .prop_map(|(mut files, repeat)| {
+                    if let (true, Some(first)) = (repeat, files.first().cloned()) {
+                        files.push(first);
+                    }
+                    files
+                })
+        }
+
+        /// The run's passage aggregates: `files`' passages pooled in file order, each tagged.
+        fn run_passages(files: &[FileAnalysis], a: Aggregate) -> PassageWorsts<Tag> {
+            let all: Vec<Vec<Passage>> = files.iter().map(|f| passages(&f.sentences)).collect();
+            let units: Vec<(Tag, &Passage)> = all
+                .iter()
+                .enumerate()
+                .flat_map(|(i, ps)| ps.iter().map(move |p| ((i, p.source_range.clone()), p)))
+                .collect();
+            passage_aggregates(&units, a)
+        }
+
+        /// The run's sentence aggregates: `files`' sentences pooled in file order, each tagged.
+        fn run_sentences(files: &[FileAnalysis], a: Aggregate) -> SentenceWorsts<Tag> {
+            let units: Vec<(Tag, &SentenceAnalysis)> = files
+                .iter()
+                .enumerate()
+                .flat_map(|(i, f)| {
+                    f.sentences
+                        .iter()
+                        .map(move |s| ((i, s.source_range.clone()), s))
+                })
+                .collect();
+            sentence_aggregates(&units, a)
+        }
+
+        /// A metric value as the laws compare it: its rank (the value; a ratio's ratio) and, for
+        /// the ratio, the count shown.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct Shown {
+            rank: f64,
+            count: Option<NominalizationCount>,
+        }
+
+        fn score(rank: f64) -> Shown {
+            Shown { rank, count: None }
+        }
+
+        fn whole(value: usize) -> Shown {
+            score(value as f64)
+        }
+
+        fn ratio(count: NominalizationCount) -> Shown {
+            Shown {
+                rank: count.ratio().unwrap_or(f64::NAN),
+                count: Some(count),
+            }
+        }
+
+        fn shown<T: Copy, L: Clone>(
+            w: &MetricWorst<T, L>,
+            f: fn(T) -> Shown,
+        ) -> MetricWorst<Shown, L> {
+            match w {
+                MetricWorst::Absent(reason) => MetricWorst::Absent(*reason),
+                MetricWorst::NoCandidate => MetricWorst::NoCandidate,
+                MetricWorst::Found { value, at } => MetricWorst::Found {
+                    value: f(*value),
+                    at: at.clone(),
+                },
+            }
+        }
+
+        const NAMES: [&str; 9] = [
+            "FRE",
+            "FKGL",
+            "Fog",
+            "ratio",
+            "sentence length",
+            "MDD",
+            "tree depth",
+            "clauses",
+            "center-embedding",
+        ];
+
+        fn harder(m: usize) -> Harder {
+            if m == 0 {
+                Harder::Lower
+            } else {
+                Harder::Higher
+            }
+        }
+
+        /// Whether a value of metric `m` names its unit: a ratio or a clause count of 0 does not.
+        fn located(m: usize, value: &Shown) -> bool {
+            !matches!(m, 3 | 7) || value.rank > 0.0
+        }
+
+        /// The nine metrics of a file's or a run's worsts, in `NAMES`' order.
+        fn nine<L: Clone>(
+            p: &PassageWorsts<L>,
+            s: &SentenceWorsts<L>,
+        ) -> [MetricWorst<Shown, L>; 9] {
+            [
+                shown(&p.flesch_reading_ease, score),
+                shown(&p.flesch_kincaid_grade, score),
+                shown(&p.gunning_fog, score),
+                shown(&p.nominalization_ratio, ratio),
+                shown(&s.sentence_length, whole),
+                shown(&s.mean_dependency_distance, score),
+                shown(&s.tree_depth, whole),
+                shown(&s.subordinate_clauses, whole),
+                shown(&s.center_embedding, whole),
+            ]
+        }
+
+        fn run_nine(files: &[FileAnalysis], a: Aggregate) -> [MetricWorst<Shown, Tag>; 9] {
+            nine(&run_passages(files, a), &run_sentences(files, a))
+        }
+
+        type Candidates = Vec<(Shown, Range<usize>)>;
+
+        /// The candidates of the passage metrics in `file` (M6 P10), with their ranges.
+        fn passage_candidates(file: &FileAnalysis) -> [Candidates; 4] {
+            let all = passages(&file.sentences);
+            let by = |pick: fn(&Readability) -> f64| -> Candidates {
+                all.iter()
+                    .filter_map(|p| {
+                        Some((score(pick(&readability(p.counts)?)), p.source_range.clone()))
+                    })
+                    .collect()
+            };
+            let ratios = all
+                .iter()
+                .filter(|p| p.nominalizations.ratio().is_some())
+                .map(|p| (ratio(p.nominalizations), p.source_range.clone()))
+                .collect();
+            [
+                by(|r| r.flesch_reading_ease),
+                by(|r| r.flesch_kincaid_grade),
+                by(|r| r.gunning_fog),
+                ratios,
+            ]
+        }
+
+        /// The candidates of the sentence metrics in `file` (M6 P14), with their ranges.
+        fn sentence_candidates(file: &FileAnalysis) -> [Candidates; 5] {
+            let parsed: Vec<(&SentenceSyntax, &Range<usize>)> = file
+                .sentences
+                .iter()
+                .filter_map(|s| Some((s.syntax.parsed()?, &s.source_range)))
+                .collect();
+            let by = |pick: fn(&SentenceSyntax) -> Option<Shown>| -> Candidates {
+                parsed
+                    .iter()
+                    .filter_map(|&(x, r)| Some((pick(x)?, r.clone())))
+                    .collect()
+            };
+            [
+                file.sentences
+                    .iter()
+                    .map(|s| (whole(s.counts.words), s.source_range.clone()))
+                    .collect(),
+                by(|x| x.metrics.mdd().map(score)),
+                by(|x| Some(whole(x.metrics.depth))),
+                by(|x| Some(whole(x.metrics.clauses))),
+                by(|x| {
+                    x.metrics
+                        .center_embeddings
+                        .iter()
+                        .map(|c| c.words_between)
+                        .max()
+                        .map(whole)
+                }),
+            ]
+        }
+
+        fn candidates_of(file: &FileAnalysis) -> Vec<Candidates> {
+            let mut all = passage_candidates(file).to_vec();
+            all.extend(sentence_candidates(file));
+            all
+        }
+
+        /// The value and location of a found aggregate, `None` otherwise.
+        fn found<L: Clone>(w: &MetricWorst<Shown, L>) -> Option<(Shown, Option<L>)> {
+            match w {
+                MetricWorst::Found { value, at } => Some((*value, at.clone())),
+                MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+            }
+        }
+
+        /// P11 (second half) and P12: each run aggregate is the aggregate of the files'
+        /// candidates pooled in file order, at the first pooled candidate with its value (none
+        /// for a ratio or clause count of 0).
+        fn pooled_law(files: &[FileAnalysis], a: Aggregate) -> Result<(), TestCaseError> {
+            let got = run_nine(files, a);
+            let per_file: Vec<Vec<Candidates>> = files.iter().map(candidates_of).collect();
+            for (m, got) in got.iter().enumerate() {
+                let pooled = per_file.iter().enumerate().flat_map(|(i, c)| {
+                    c[m].iter().map(move |(v, r)| Worst {
+                        value: v.rank,
+                        unit: (*v, (i, r.clone())),
+                    })
+                });
+                let picked = match a {
+                    Aggregate::Worst => worst(harder(m), pooled),
+                    Aggregate::P90 => p90(harder(m), pooled),
+                };
+                let expected =
+                    picked.map(|w| (w.unit.0, located(m, &w.unit.0).then_some(w.unit.1)));
+                prop_assert_eq!(found(got), expected, "{} under {:?}", NAMES[m], a);
+            }
+            Ok(())
+        }
+
+        /// P11 (first half): the run's worst is the fold of its files' worsts, each tagged with
+        /// its file, the earlier file on a tie.
+        fn fold_law(files: &[FileAnalysis]) -> Result<(), TestCaseError> {
+            let got = run_nine(files, Aggregate::Worst);
+            let per_file: Vec<[MetricWorst<Shown, Range<usize>>; 9]> = files
+                .iter()
+                .map(|f| {
+                    nine(
+                        &passage_worsts(f, Aggregate::Worst),
+                        &sentence_worsts(f, Aggregate::Worst),
+                    )
+                })
+                .collect();
+            for (m, got) in got.iter().enumerate() {
+                let folded = per_file.iter().enumerate().fold(None, |acc, (i, w)| {
+                    let tagged = found(&w[m]).map(|(v, at)| Worst {
+                        value: v.rank,
+                        unit: (v, at.map(|r| (i, r))),
+                    });
+                    worse(harder(m), acc, tagged)
+                });
+                prop_assert_eq!(found(got), folded.map(|w| w.unit), "{}", NAMES[m]);
+            }
+            Ok(())
+        }
+
+        /// P13: M6's absences over the union of the files' sentences.
+        fn run_absence_law(files: &[FileAnalysis], a: Aggregate) -> Result<(), TestCaseError> {
+            let (p, s) = (run_passages(files, a), run_sentences(files, a));
+            let all: Vec<&SentenceAnalysis> = files.iter().flat_map(|f| &f.sentences).collect();
+            let parsed: Vec<&SentenceSyntax> =
+                all.iter().filter_map(|x| x.syntax.parsed()).collect();
+            let (none, none_parsed) = (all.is_empty(), parsed.is_empty());
+            let no_sentences = MetricWorst::Absent(Absence::NoSentences);
+            for score in [
+                &p.flesch_reading_ease,
+                &p.flesch_kincaid_grade,
+                &p.gunning_fog,
+            ] {
+                prop_assert_eq!(score == &no_sentences, none);
+            }
+            prop_assert_eq!(
+                p.nominalization_ratio == MetricWorst::Absent(Absence::NoWords),
+                none
+            );
+            prop_assert_eq!(
+                s.sentence_length == MetricWorst::Absent(Absence::NoSentences),
+                none
+            );
+            let no_parse = Absence::NoParse;
+            prop_assert_eq!(s.tree_depth == MetricWorst::Absent(no_parse), none_parsed);
+            prop_assert_eq!(
+                s.subordinate_clauses == MetricWorst::Absent(no_parse),
+                none_parsed
+            );
+            prop_assert_eq!(
+                s.mean_dependency_distance == MetricWorst::Absent(no_parse),
+                none_parsed
+            );
+            prop_assert_eq!(
+                s.center_embedding == MetricWorst::Absent(no_parse),
+                none_parsed
+            );
+            let no_mdd = parsed.iter().all(|x| x.metrics.mdd().is_none());
+            prop_assert_eq!(
+                s.mean_dependency_distance == MetricWorst::Absent(Absence::NoContentDependency),
+                !none_parsed && no_mdd
+            );
+            let no_embedding = parsed
+                .iter()
+                .all(|x| x.metrics.center_embeddings.is_empty());
+            prop_assert_eq!(
+                s.center_embedding == MetricWorst::NoCandidate,
+                !none_parsed && no_embedding
+            );
+            Ok(())
+        }
+
+        /// P14: a run of one file has the file's aggregates, each tagged with file 0.
+        fn one_file_law(file: &FileAnalysis, a: Aggregate) -> Result<(), TestCaseError> {
+            let tag = |w: MetricWorst<Shown, Range<usize>>| match w {
+                MetricWorst::Found { value, at } => MetricWorst::Found {
+                    value,
+                    at: at.map(|r| (0, r)),
+                },
+                MetricWorst::Absent(reason) => MetricWorst::Absent(reason),
+                MetricWorst::NoCandidate => MetricWorst::NoCandidate,
+            };
+            let expected = nine(&passage_worsts(file, a), &sentence_worsts(file, a)).map(tag);
+            prop_assert_eq!(run_nine(std::slice::from_ref(file), a), expected);
+            Ok(())
+        }
+
+        fn aggregate() -> impl Strategy<Value = Aggregate> {
+            prop_oneof![Just(Aggregate::Worst), Just(Aggregate::P90)]
+        }
+
+        proptest! {
+            /// Given a run of 0..=4 synthetic files (the first sometimes repeated) and an aggregate
+            /// When the run's aggregates are taken over the files' pooled units
+            /// Then the worst is the fold of the files' worsts and the worst of the pooled
+            /// candidates, the p90 the p90 of the pooled candidates, each at the first pooled
+            /// unit with its value (P11, P12)
+            #[test]
+            fn a_runs_aggregate_is_the_aggregate_of_its_pooled_units(f in files(), a in aggregate()) {
+                fold_law(&f)?;
+                pooled_law(&f, a)?;
+            }
+
+            /// Given Markdown documents as a run of two
+            /// When the run's passage and sentence aggregates are taken
+            /// Then they are those of the pooled units (P11, P12)
+            #[test]
+            fn a_run_of_documents_pools_their_passages(
+                d in markdown_document(),
+                e in markdown_document(),
+                a in aggregate(),
+            ) {
+                let f = [analyzed(&d), analyzed(&e)];
+                fold_law(&f)?;
+                pooled_law(&f, a)?;
+            }
+
+            /// Given a run of synthetic files and an aggregate
+            /// When the run's aggregates are taken
+            /// Then each is absent or without a candidate exactly for M6's reason over the union of
+            /// the files' sentences (P13)
+            #[test]
+            fn a_runs_absences_are_those_of_its_union(f in files(), a in aggregate()) {
+                run_absence_law(&f, a)?;
+            }
+
+            /// Given one synthetic file or one Markdown document and an aggregate
+            /// When it is a run of its own
+            /// Then the run's aggregates are the file's, located in file 0 (P14)
+            #[test]
+            fn a_run_of_one_file_is_that_file(
+                file in any_file_analysis(),
+                d in markdown_document(),
+                a in aggregate(),
+            ) {
+                one_file_law(&file, a)?;
+                one_file_law(&analyzed(&d), a)?;
+            }
+        }
+
+        /// The file index and source text of a located run aggregate.
+        fn text_in<T: Debug>(sources: &[&str], w: &MetricWorst<T, Tag>) -> (usize, String) {
+            match w {
+                MetricWorst::Found {
+                    at: Some((i, r)), ..
+                } => (*i, sources[*i][r.clone()].to_owned()),
+                other => (usize::MAX, format!("not located: {other:?}")),
+            }
+        }
+
+        fn value_of<T: Copy + Debug, L: Debug>(w: &MetricWorst<T, L>) -> T {
+            match w {
+                MetricWorst::Found { value, .. } => *value,
+                other => panic!("not found: {other:?}"),
+            }
+        }
+
+        /// Given `long.md` then `passages.md` as one run
+        /// When its aggregates are taken
+        /// Then under `Worst` sentence length is long.md's 30 (passages.md's 30 comes later), FKGL
+        /// passages.md's 100-word passage, the ratio its coverage passage's 10 of 107 words; under
+        /// `P90` sentence length is long.md's 30 again (rank 17 of 18) and the passage metrics
+        /// are their worst (6 passages) (W6)
+        #[test]
+        fn the_run_of_two_fixtures_has_its_aggregates() {
+            let sources = [
+                include_str!("../tests/fixtures/long.md"),
+                include_str!("../tests/fixtures/passages.md"),
+            ];
+            let files = sources.map(analyzed);
+            for a in [Aggregate::Worst, Aggregate::P90] {
+                let s = run_sentences(&files, a);
+                assert_eq!(value_of(&s.sentence_length), 30, "{a:?}");
+                let (i, text) = text_in(&sources, &s.sentence_length);
+                assert!(
+                    i == 0 && text.starts_with("This sentence keeps"),
+                    "{a:?}: {i} {text}"
+                );
+            }
+            let p = run_passages(&files, Aggregate::Worst);
+            let (i, text) = text_in(&sources, &p.flesch_kincaid_grade);
+            assert!(
+                i == 1 && text.starts_with("The dog ran") && text.ends_with("Some days are long."),
+                "{i} {text}"
+            );
+            assert_eq!(
+                value_of(&p.nominalization_ratio),
+                NominalizationCount {
+                    nominalizations: 10,
+                    words: 107
+                }
+            );
+            let (i, text) = text_in(&sources, &p.nominalization_ratio);
+            assert!(
+                i == 1 && text.starts_with("The dog ran") && text.ends_with("quiet celebration."),
+                "{i} {text}"
+            );
+            assert_eq!(run_passages(&files, Aggregate::P90), p);
+        }
+
+        /// A file of one unparsed sentence per length, each of that many words.
+        fn file_of_lengths(lengths: Range<usize>) -> FileAnalysis {
+            let sentences: Vec<SentenceAnalysis> = lengths
+                .map(|words| {
+                    let counts = SurfaceCounts {
+                        words,
+                        sentences: 1,
+                        syllables: words,
+                        complex_words: 0,
+                    };
+                    SentenceAnalysis {
+                        source_range: 20 * words..20 * words + 10,
+                        counts,
+                        readability: readability(counts),
+                        flags: Vec::new(),
+                        syntax: Syntax::Unparsed,
+                        nominalizations: NominalizationCount {
+                            nominalizations: 0,
+                            words,
+                        },
+                    }
+                })
+                .collect();
+            let totals: SurfaceCounts = sentences.iter().map(|s| s.counts).sum();
+            FileAnalysis {
+                spans: 1,
+                totals,
+                readability: readability(totals),
+                dependency_distance: None,
+                nominalizations: sentences.iter().map(|s| s.nominalizations).sum(),
+                passives: None,
+                sentences,
+            }
+        }
+
+        /// Given two files of sentence lengths 1..=6 and 7..=12
+        /// When the run's p90 sentence length is taken
+        /// Then it is 11 (rank 11 of the 12 pooled lengths), in the second file; the worse of the
+        /// two files' own p90s would be 12 (W6)
+        #[test]
+        fn a_runs_p90_pools_the_files_sentences() {
+            let files = [file_of_lengths(1..7), file_of_lengths(7..13)];
+            let s = run_sentences(&files, Aggregate::P90);
+            assert_eq!(
+                s.sentence_length,
+                MetricWorst::Found {
+                    value: 11,
+                    at: Some((1, 220..230))
+                }
+            );
+            assert_eq!(
+                value_of(&sentence_worsts(&files[1], Aggregate::P90).sentence_length),
+                12
+            );
         }
     }
 }
