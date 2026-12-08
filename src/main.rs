@@ -20,6 +20,7 @@ use vernier::prose::SourceFormat;
 use vernier::summary::{
     FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
 };
+use vernier::verdict::{broken_rules, file_line};
 use vernier::worst::Aggregate;
 
 /// Exit code when every file was reported and, for `check`, no sentence was flagged.
@@ -188,7 +189,7 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
             (_, None) => {}
             (OutputFormat::Json, Some((_, report))) => reports.push(report),
             (OutputFormat::Text | OutputFormat::Compact, Some((source, report))) => {
-                print_report(args.format, mode, &source, &report, style, out)?;
+                print_report(args, mode, &source, &report, style, out)?;
                 reports.push(report);
             }
         }
@@ -284,6 +285,16 @@ fn process<P: SentenceParser, E: Write>(
     (outcome, Some((source, report)))
 }
 
+/// The command line's thresholds.
+fn thresholds(args: &Args) -> Thresholds {
+    Thresholds {
+        max_sentence_len: args.max_sentence_len,
+        max_mdd: args.max_mdd,
+        max_tree_depth: args.max_tree_depth,
+        max_clauses: args.max_clauses,
+    }
+}
+
 /// The summary (of `aggregate`) and the diagnostics of one file under the command line's
 /// thresholds, with every sentence parsed once by `parser` when there is one.
 fn examine<P: SentenceParser>(
@@ -293,12 +304,7 @@ fn examine<P: SentenceParser>(
     source: &str,
     parser: Option<&mut P>,
 ) -> Result<Report, ExamineError<P::Error>> {
-    let thresholds = Thresholds {
-        max_sentence_len: args.max_sentence_len,
-        max_mdd: args.max_mdd,
-        max_tree_depth: args.max_tree_depth,
-        max_clauses: args.max_clauses,
-    };
+    let thresholds = thresholds(args);
     let format = SourceFormat::from_path(path);
     let analysis = match parser {
         None => analysis::analyze(source, format, &thresholds),
@@ -381,9 +387,10 @@ fn failure<E: std::error::Error>(path: &Path, source: &str, err: &ExamineError<E
 }
 
 /// `analyze`: the file's table. `check`: one annotated block (text) or line (compact) per
-/// diagnostic. Written to `out`, which may fail (a closed pipe).
+/// diagnostic, and in text the file line naming each broken rule's worst (delta 001 M7). Written
+/// to `out`, which may fail (a closed pipe).
 fn print_report<W: Write>(
-    format: OutputFormat,
+    args: &Args,
     mode: Mode,
     source: &str,
     report: &Report,
@@ -391,20 +398,25 @@ fn print_report<W: Write>(
     out: &mut W,
 ) -> io::Result<()> {
     let path = report.path.display().to_string();
-    match (mode, format) {
+    match (mode, args.format) {
         (Mode::Analyze(_), _) => writeln!(out, "{}", render(&report.path, &report.summary)),
         (Mode::Check, OutputFormat::Compact) => report
             .diagnostics
             .iter()
             .try_for_each(|d| writeln!(out, "{}", diagnostic::render_compact(&path, d))),
         (Mode::Check, OutputFormat::Json) => Ok(()), // written once, after the last file
-        (Mode::Check, OutputFormat::Text) => report.diagnostics.iter().try_for_each(|d| {
-            writeln!(
-                out,
-                "{}\n",
-                diagnostic::render_text(&path, source, d, style)
-            )
-        }),
+        (Mode::Check, OutputFormat::Text) => {
+            report.diagnostics.iter().try_for_each(|d| {
+                writeln!(
+                    out,
+                    "{}\n",
+                    diagnostic::render_text(&path, source, d, style)
+                )
+            })?;
+            let broken = broken_rules(&report.analysis);
+            file_line(&path, &report.summary, &broken, &thresholds(args))
+                .map_or(Ok(()), |line| writeln!(out, "{line}\n"))
+        }
     }
 }
 

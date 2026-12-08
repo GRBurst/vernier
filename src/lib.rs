@@ -24,5 +24,6 @@ pub mod syllables;
 pub mod syntax;
 #[cfg(test)]
 mod testing;
+pub mod verdict;
 pub mod words;
 pub mod worst;

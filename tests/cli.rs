@@ -6,6 +6,7 @@ use std::process::{Command, Output, Stdio};
 use clap::Parser;
 use vernier::analysis::{FileAnalysis, Thresholds, analyze};
 use vernier::cli::Cli;
+use vernier::diagnostic::{Style, diagnostics, render_text};
 use vernier::prose::SourceFormat;
 use vernier::summary::{
     FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
@@ -934,6 +935,39 @@ fn check_on_sample_exits_0() {
     assert_eq!(
         check(&[], &[&fixture("sample.md")]),
         (Some(0), String::new())
+    );
+}
+
+/// `check`'s text for the file at `path` (relative to the crate) under the default thresholds
+/// without a model: each diagnostic as `render_text` writes it without color, then an empty line.
+// why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+#[allow(clippy::unwrap_used)]
+fn diagnostics_text(path: &str) -> String {
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+    let file = analyze(&source, SourceFormat::Markdown, &THRESHOLDS);
+    diagnostics(&source, &file, &THRESHOLDS)
+        .unwrap()
+        .iter()
+        .map(|d| format!("{}\n\n", render_text(path, &source, d, Style::Plain)))
+        .collect()
+}
+
+/// Given `tests/fixtures/long.md` (one 30-word sentence at 3:20) and no model
+/// When `vernier check tests/fixtures/long.md` runs from the crate's directory
+/// Then after its diagnostic and the empty line it prints the file line naming the worst
+/// sentence length, its position and the maximum 25, then an empty line, and exits 1
+/// (M7 criterion 6)
+#[test]
+fn check_names_the_worst_broken_rule_after_the_diagnostics() {
+    let path = "tests/fixtures/long.md";
+    let out = vernier_in_the_crate(&["check", path]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "{}{path}: worst sentence length 30 at 3:20 (max 25)\n\n",
+            diagnostics_text(path)
+        )
     );
 }
 
