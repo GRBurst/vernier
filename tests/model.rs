@@ -106,6 +106,53 @@ fn check_reports_the_examples_center_embedding() {
     );
 }
 
+/// Spec 001's intro example (delta 001, MODIFIED): `check`'s stdout between the command and
+/// `$ echo $?`, verbatim.
+const INTRO_EXAMPLE: &str = r#"warning[CognitiveOverload]: Sentence exceeds human working-memory capacity
+  --> docs/architecture.md:42:1
+   |
+42 | The proposal, which the executive committee rejected after extensive deliberation, caused significant delays.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = metrics:
+     - words: 13 (max 25)
+     - mean dependency distance: 2.67 (max 3.00)
+     - tree depth: 4 edges (max 5)
+     - subordinate clauses: 1 (max 2)
+     - center-embedding: subject "proposal" separated from verb "caused" by 8 words (CenterEmbedding)
+   = help: Move the clause between the subject and its verb after the verb, or make it a sentence of its own.
+
+docs/architecture.md: worst center-embedding 8 at 42:1
+
+"#;
+
+/// Given a file `docs/architecture.md` whose line 42 is the M3a example sentence, and the model
+/// When `vernier check --model-path <model> docs/architecture.md` runs from that file's root
+/// Then it exits 1 and its stdout is the spec's intro example byte for byte: the diagnostic, an
+/// empty line, the file line and an empty line (delta 001 M7, Implementation Details)
+#[test]
+fn the_spec_intro_example_is_vernier_s_output() {
+    let Some(model) = model() else { return };
+    let model = std::path::absolute(Path::new(&model)).unwrap();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("intro");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    let source = format!("{}{}", "\n".repeat(41), include_str!("fixtures/example.md"));
+    std::fs::write(root.join("docs/architecture.md"), source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_vernier"))
+        .current_dir(&root)
+        .args(["check", "--model-path"])
+        .arg(&model)
+        .arg("docs/architecture.md")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert_eq!(stdout, INTRO_EXAMPLE);
+}
+
 /// Given `sample.md` and the model
 /// When `vernier analyze --format json` runs on it
 /// Then the file's mean dependency distance, its worst and whole-file value, and passive count
