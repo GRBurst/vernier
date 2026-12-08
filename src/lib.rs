@@ -25,3 +25,4 @@ pub mod syntax;
 #[cfg(test)]
 mod testing;
 pub mod words;
+pub mod worst;
