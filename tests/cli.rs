@@ -1019,6 +1019,72 @@ fn check_prints_each_files_line_and_the_run_line() {
     );
 }
 
+/// Given `tests/fixtures/long.md` and `tests/fixtures/nominal.md` (14 words, whose worst
+/// sentence is 14 words long) and `--max-sentence-len 10`
+/// When `vernier check` runs on both from the crate's directory
+/// Then each file line and the run line name the maximum the command line gave, 10, as the
+/// diagnostic does, not the default 25 (M7 criteria 6 and 7)
+#[test]
+fn check_lines_name_the_thresholds_the_command_line_gave() {
+    let out = vernier_in_the_crate(&[
+        "check",
+        "--max-sentence-len",
+        "10",
+        "tests/fixtures/long.md",
+        "tests/fixtures/nominal.md",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(
+        lines.contains(&"tests/fixtures/long.md: worst sentence length 30 at 3:20 (max 10)"),
+        "{stdout}"
+    );
+    assert!(
+        lines.contains(&"tests/fixtures/nominal.md: worst sentence length 14 at 1:1 (max 10)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        lines.last(),
+        Some(&"run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 10)")
+    );
+    assert!(!stdout.contains("(max 25)"), "{stdout}");
+}
+
+/// Given `tests/fixtures/passages.md` named twice (30 sentences pooled, the longest 30 words,
+/// the 27th shortest, rank ceil(0.9 * 30), 11 words)
+/// When `vernier analyze --aggregate p90` runs on it
+/// Then the run block is headed `p90` and its sentence length is the pooled p90, 11, at the
+/// first file's unit, not the worst, 30 (M7 criterion 2 for criterion 5)
+#[test]
+fn analyze_p90_run_block_reads_the_pooled_p90() {
+    let passages = "tests/fixtures/passages.md";
+    let out = vernier_in_the_crate(&["analyze", "--aggregate", "p90", passages, passages]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let (_, run) = stdout.split_once("run: 2 files").unwrap();
+    let rows: Vec<Vec<&str>> = run
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(rows[0], ["metric", "p90", "at", "whole", "run"]);
+    let length = rows
+        .iter()
+        .find(|r| r.starts_with(&["sentence", "length"]))
+        .unwrap();
+    assert_eq!(
+        length[..],
+        [
+            "sentence",
+            "length",
+            "11",
+            "tests/fixtures/passages.md:3:82",
+            "8.47"
+        ]
+    );
+}
+
 /// Given the sample file and the plain-text file, neither breaking a rule
 /// When `vernier check` runs on both
 /// Then it prints nothing, neither file lines nor a run line, and exits 0 (M7 criterion 7)

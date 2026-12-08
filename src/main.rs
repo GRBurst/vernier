@@ -433,6 +433,8 @@ fn print_run<W: Write>(mode: Mode, args: &Args, reports: &[Report], out: &mut W)
         }
         (Mode::Check, OutputFormat::Text) => {
             let analyses: Vec<&FileAnalysis> = reports.iter().map(|r| &r.analysis).collect();
+            // why: `check` judges by the worst value, as its exit code does (delta 001, M7:
+            // `check --aggregate` is a usage error), so its run line never takes a p90.
             summarize_run(&files, Aggregate::Worst)
                 .and_then(|run| run_line(&run, &analyses, &thresholds(args)))
                 .map_or(Ok(()), |line| writeln!(out, "{line}"))
