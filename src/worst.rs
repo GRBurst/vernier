@@ -1519,10 +1519,13 @@ mod tests {
         use crate::nominalization::NominalizationCount;
         use crate::passage::{Passage, passages};
         use crate::readability::{Readability, SurfaceCounts, readability};
-        use crate::testing::{any_file_analysis, markdown_document};
+        use crate::testing::{
+            METRIC_NAMES as NAMES, Shown, any_file_analysis, found, harder_of as harder,
+            markdown_document, nine, ratio, score, whole,
+        };
         use crate::worst::{
-            Aggregate, Harder, MetricWorst, PassageWorsts, SentenceWorsts, Worst, p90,
-            passage_aggregates, passage_worsts, sentence_aggregates, sentence_worsts, worse, worst,
+            Aggregate, MetricWorst, PassageWorsts, SentenceWorsts, Worst, p90, passage_aggregates,
+            passage_worsts, sentence_aggregates, sentence_worsts, worse, worst,
         };
         use proptest::prelude::*;
         use proptest::test_runner::TestCaseError;
@@ -1571,84 +1574,9 @@ mod tests {
             sentence_aggregates(&units, a)
         }
 
-        /// A metric value as the laws compare it: its rank (the value; a ratio's ratio) and, for
-        /// the ratio, the count shown.
-        #[derive(Debug, Clone, Copy, PartialEq)]
-        struct Shown {
-            rank: f64,
-            count: Option<NominalizationCount>,
-        }
-
-        fn score(rank: f64) -> Shown {
-            Shown { rank, count: None }
-        }
-
-        fn whole(value: usize) -> Shown {
-            score(value as f64)
-        }
-
-        fn ratio(count: NominalizationCount) -> Shown {
-            Shown {
-                rank: count.ratio().unwrap_or(f64::NAN),
-                count: Some(count),
-            }
-        }
-
-        fn shown<T: Copy, L: Clone>(
-            w: &MetricWorst<T, L>,
-            f: fn(T) -> Shown,
-        ) -> MetricWorst<Shown, L> {
-            match w {
-                MetricWorst::Absent(reason) => MetricWorst::Absent(*reason),
-                MetricWorst::NoCandidate => MetricWorst::NoCandidate,
-                MetricWorst::Found { value, at } => MetricWorst::Found {
-                    value: f(*value),
-                    at: at.clone(),
-                },
-            }
-        }
-
-        const NAMES: [&str; 9] = [
-            "FRE",
-            "FKGL",
-            "Fog",
-            "ratio",
-            "sentence length",
-            "MDD",
-            "tree depth",
-            "clauses",
-            "center-embedding",
-        ];
-
-        fn harder(m: usize) -> Harder {
-            if m == 0 {
-                Harder::Lower
-            } else {
-                Harder::Higher
-            }
-        }
-
         /// Whether a value of metric `m` names its unit: a ratio or a clause count of 0 does not.
         fn located(m: usize, value: &Shown) -> bool {
             !matches!(m, 3 | 7) || value.rank > 0.0
-        }
-
-        /// The nine metrics of a file's or a run's worsts, in `NAMES`' order.
-        fn nine<L: Clone>(
-            p: &PassageWorsts<L>,
-            s: &SentenceWorsts<L>,
-        ) -> [MetricWorst<Shown, L>; 9] {
-            [
-                shown(&p.flesch_reading_ease, score),
-                shown(&p.flesch_kincaid_grade, score),
-                shown(&p.gunning_fog, score),
-                shown(&p.nominalization_ratio, ratio),
-                shown(&s.sentence_length, whole),
-                shown(&s.mean_dependency_distance, score),
-                shown(&s.tree_depth, whole),
-                shown(&s.subordinate_clauses, whole),
-                shown(&s.center_embedding, whole),
-            ]
         }
 
         fn run_nine(files: &[FileAnalysis], a: Aggregate) -> [MetricWorst<Shown, Tag>; 9] {
@@ -1716,14 +1644,6 @@ mod tests {
             let mut all = passage_candidates(file).to_vec();
             all.extend(sentence_candidates(file));
             all
-        }
-
-        /// The value and location of a found aggregate, `None` otherwise.
-        fn found<L: Clone>(w: &MetricWorst<Shown, L>) -> Option<(Shown, Option<L>)> {
-            match w {
-                MetricWorst::Found { value, at } => Some((*value, at.clone())),
-                MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
-            }
         }
 
         /// P11 (second half) and P12: each run aggregate is the aggregate of the files'

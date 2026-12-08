@@ -14,7 +14,7 @@ use crate::position::LineIndex;
 use crate::readability::{Readability, SurfaceCounts, readability};
 use crate::summary::{FileSummary, PassiveVoice, Span};
 use crate::syntax::{CenterEmbedding, DependencyDistance, SyntacticMetrics};
-use crate::worst::{Aggregate, MetricWorst, PassageWorsts, SentenceWorsts};
+use crate::worst::{Aggregate, Harder, MetricWorst, PassageWorsts, SentenceWorsts};
 
 /// The tokens of a CoNLL-U sentence: every line starting with a digit, except multiword ranges
 /// (`7-8`) and empty nodes (`8.1`), columns ID FORM LEMMA
@@ -697,4 +697,86 @@ pub(crate) fn any_file_summary() -> impl Strategy<Value = FileSummary> {
             worst_sentences,
         },
     )
+}
+
+/// A metric value as the run laws compare it (delta 001 M7): its rank (the value; a ratio's
+/// ratio) and, for the ratio, the count shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shown {
+    pub(crate) rank: f64,
+    pub(crate) count: Option<NominalizationCount>,
+}
+
+pub(crate) fn score(rank: f64) -> Shown {
+    Shown { rank, count: None }
+}
+
+pub(crate) fn whole(value: usize) -> Shown {
+    score(value as f64)
+}
+
+pub(crate) fn ratio(count: NominalizationCount) -> Shown {
+    Shown {
+        rank: count.ratio().unwrap_or(f64::NAN),
+        count: Some(count),
+    }
+}
+
+fn shown<T: Copy, L: Clone>(w: &MetricWorst<T, L>, f: fn(T) -> Shown) -> MetricWorst<Shown, L> {
+    match w {
+        MetricWorst::Absent(reason) => MetricWorst::Absent(*reason),
+        MetricWorst::NoCandidate => MetricWorst::NoCandidate,
+        MetricWorst::Found { value, at } => MetricWorst::Found {
+            value: f(*value),
+            at: at.clone(),
+        },
+    }
+}
+
+/// The names of the nine passage and sentence metrics, in `nine`'s order.
+pub(crate) const METRIC_NAMES: [&str; 9] = [
+    "FRE",
+    "FKGL",
+    "Fog",
+    "ratio",
+    "sentence length",
+    "MDD",
+    "tree depth",
+    "clauses",
+    "center-embedding",
+];
+
+/// The direction of metric `m` of `nine`: only Flesch Reading Ease is harder lower.
+pub(crate) fn harder_of(m: usize) -> Harder {
+    if m == 0 {
+        Harder::Lower
+    } else {
+        Harder::Higher
+    }
+}
+
+/// The nine metrics of a file's or a run's worsts, in `METRIC_NAMES`' order.
+pub(crate) fn nine<L: Clone>(
+    p: &PassageWorsts<L>,
+    s: &SentenceWorsts<L>,
+) -> [MetricWorst<Shown, L>; 9] {
+    [
+        shown(&p.flesch_reading_ease, score),
+        shown(&p.flesch_kincaid_grade, score),
+        shown(&p.gunning_fog, score),
+        shown(&p.nominalization_ratio, ratio),
+        shown(&s.sentence_length, whole),
+        shown(&s.mean_dependency_distance, score),
+        shown(&s.tree_depth, whole),
+        shown(&s.subordinate_clauses, whole),
+        shown(&s.center_embedding, whole),
+    ]
+}
+
+/// The value and location of a found aggregate, `None` otherwise.
+pub(crate) fn found<L: Clone>(w: &MetricWorst<Shown, L>) -> Option<(Shown, Option<L>)> {
+    match w {
+        MetricWorst::Found { value, at } => Some((*value, at.clone())),
+        MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+    }
 }
