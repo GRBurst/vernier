@@ -31,6 +31,8 @@ pub struct FileSummary {
     pub passive_voice: Option<PassiveVoice>,
     /// The sentences the parser gave a tree.
     pub parsed_sentences: usize,
+    /// Which value of each passage and sentence metric the summary holds: its worst or its p90.
+    pub aggregate: Aggregate,
     /// The worst (or p90) passage for each passage metric, located in the source.
     pub worst_passages: PassageWorsts<Span>,
     /// The worst (or p90) sentence for each sentence metric, located in the source.
@@ -91,6 +93,7 @@ pub fn summarize(
         mean_dependency_distance: file.mean_dependency_distance(),
         passive_voice: voice,
         parsed_sentences,
+        aggregate,
         worst_passages: located_passages(passage_worsts(file, aggregate), &index)?,
         worst_sentences: located_sentences(sentence_worsts(file, aggregate), &index)?,
     })
@@ -142,8 +145,11 @@ fn locate<T>(
     })
 }
 
-/// The header of `analyze`'s table.
-pub const HEADER: [&str; 4] = ["metric", "worst", "at", "whole file"];
+/// The header of `analyze`'s table: the aggregate names the column of the worst (or p90) values,
+/// `whole` the last column (`whole file`).
+fn header(aggregate: Aggregate, whole: &str) -> [String; 4] {
+    ["metric", aggregate.label(), "at", whole].map(str::to_owned)
+}
 
 /// The labels of `analyze`'s table rows, in order (Definitions, *File metrics*).
 pub const METRICS: [&str; 13] = [
@@ -302,7 +308,8 @@ pub fn layout(rows: &[[String; 4]]) -> Vec<String> {
 }
 
 /// The summary of one file: M1's line (`notes.md: 3 prose spans, 42 words`), then the table of
-/// its metrics: the header `HEADER` and one row per label of `METRICS`, in order.
+/// its metrics: the header (`metric`, the summary's aggregate, `at`, `whole file`) and one row per
+/// label of `METRICS`, in order.
 pub fn render(path: &Path, summary: &FileSummary) -> String {
     let head = format!(
         "{}: {} prose spans, {} words",
@@ -310,7 +317,7 @@ pub fn render(path: &Path, summary: &FileSummary) -> String {
         summary.spans,
         summary.words
     );
-    let table: Vec<[String; 4]> = std::iter::once(HEADER.map(str::to_owned))
+    let table: Vec<[String; 4]> = std::iter::once(header(summary.aggregate, "whole file"))
         .chain(rows(summary))
         .collect();
     std::iter::once(head)
@@ -526,6 +533,7 @@ mod tests {
             mean_dependency_distance: Err(Absence::NoParse),
             passive_voice: None,
             parsed_sentences: 0,
+            aggregate: Aggregate::Worst,
             worst_passages: NO_WORST_PASSAGES,
             worst_sentences: NO_WORST_SENTENCES,
         };
@@ -597,6 +605,7 @@ mod tests {
             mean_dependency_distance: Err(Absence::NoParse),
             passive_voice: None,
             parsed_sentences: 0,
+            aggregate: Aggregate::Worst,
             worst_passages: PassageWorsts {
                 flesch_reading_ease: found(r.flesch_reading_ease),
                 flesch_kincaid_grade: found(r.flesch_kincaid_grade),
@@ -757,6 +766,7 @@ mod tests {
                 mean_dependency_distance: file.mean_dependency_distance(),
                 passive_voice: voice,
                 parsed_sentences,
+                aggregate: Aggregate::Worst,
                 worst_passages: located_passages(passage_worsts(&file, Aggregate::Worst), &index).unwrap(),
                 worst_sentences: located_sentences(sentence_worsts(&file, Aggregate::Worst), &index).unwrap(),
             });
@@ -1170,13 +1180,14 @@ mod tests {
         use crate::nominalization::NominalizationCount;
         use crate::prose::SourceFormat;
         use crate::readability::Readability;
-        use crate::summary::{FileSummary, Span, rows, summarize};
+        use crate::summary::{FileSummary, Span, layout, render, rows, summarize};
         use crate::testing::{
             EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT,
             ProjectedRoots, any_file_summary, markdown_document, tokens_from_conllu,
         };
         use crate::worst::{Aggregate, MetricWorst};
         use proptest::prelude::*;
+        use std::path::Path;
 
         type Rows = [[String; 4]; 13];
 
@@ -1296,6 +1307,58 @@ mod tests {
                 ),
                 count_row("passive voice", passive),
             ]
+        }
+
+        proptest! {
+            /// Given any summary (either aggregate)
+            /// When it is rendered
+            /// Then its table's header names the summary's aggregate in the second column:
+            /// `metric`, `worst` or `p90`, `at`, `whole file` (P9)
+            #[test]
+            fn the_header_names_the_summarys_aggregate(s in any_file_summary()) {
+                let header = ["metric", s.aggregate.label(), "at", "whole file"].map(str::to_owned);
+                let table: Vec<[String; 4]> = std::iter::once(header).chain(rows(&s)).collect();
+                let rendered = render(Path::new("f.md"), &s);
+                let laid = layout(&table);
+                prop_assert_eq!(rendered.lines().nth(1), laid.first().map(String::as_str));
+            }
+
+            /// Given a Markdown document
+            /// When it is summarized under each aggregate
+            /// Then the summary records that aggregate (P9)
+            #[test]
+            fn a_summary_records_its_aggregate(d in markdown_document()) {
+                let file = analyze(&d, SourceFormat::Markdown, &THRESHOLDS);
+                for a in [Aggregate::Worst, Aggregate::P90] {
+                    let s = summarize(&d, SourceFormat::Markdown, &file, a);
+                    prop_assert_eq!(s.map(|s| s.aggregate), Ok(a));
+                }
+            }
+        }
+
+        /// Given `passages.md` summarized under `P90` and under `Worst`
+        /// When each is rendered
+        /// Then the header reads `p90`, respectively `worst`, in the column of the worst values
+        /// (W4)
+        #[test]
+        fn the_passages_fixtures_header_names_its_aggregate() {
+            let source = include_str!("../tests/fixtures/passages.md");
+            let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
+            let header = |a| {
+                let s = summarize(source, SourceFormat::Markdown, &file, a).unwrap();
+                render(Path::new("passages.md"), &s)
+                    .lines()
+                    .nth(1)
+                    .map(str::to_owned)
+            };
+            assert_eq!(
+                header(Aggregate::P90).as_deref(),
+                Some("  metric                    p90                      at    whole file")
+            );
+            assert_eq!(
+                header(Aggregate::Worst).as_deref(),
+                Some("  metric                    worst                    at    whole file")
+            );
         }
 
         proptest! {

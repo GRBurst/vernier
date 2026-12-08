@@ -112,6 +112,15 @@ pub enum Aggregate {
 }
 
 impl Aggregate {
+    /// Its name in the table's header, in the JSON key of a metric's value and as the value of
+    /// `--aggregate`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Worst => "worst",
+            Self::P90 => "p90",
+        }
+    }
+
     /// This aggregate of `candidates`; `None` without a candidate.
     pub fn of<T: Ranked, U>(
         self,

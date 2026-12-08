@@ -14,7 +14,7 @@ use crate::position::LineIndex;
 use crate::readability::{Readability, SurfaceCounts, readability};
 use crate::summary::{FileSummary, PassiveVoice, Span};
 use crate::syntax::{CenterEmbedding, DependencyDistance, SyntacticMetrics};
-use crate::worst::{MetricWorst, PassageWorsts, SentenceWorsts};
+use crate::worst::{Aggregate, MetricWorst, PassageWorsts, SentenceWorsts};
 
 /// The tokens of a CoNLL-U sentence: every line starting with a digit, except multiword ranges
 /// (`7-8`) and empty nodes (`8.1`), columns ID FORM LEMMA
@@ -642,8 +642,8 @@ fn any_passive_voice() -> impl Strategy<Value = PassiveVoice> {
 
 /// A summary with independent random fields: counts, scores (or none), nominalizations, the
 /// mean dependency distance (or each absence), passive voice (or none) and parsed sentences, and
-/// every worst value from all its variants, each metric's found values from its own range so
-/// that two metrics' cells never coincide by accident.
+/// either aggregate, and every worst value from all its variants, each metric's found values from
+/// its own range so that two metrics' cells never coincide by accident.
 pub(crate) fn any_file_summary() -> impl Strategy<Value = FileSummary> {
     let counts = (0usize..=500, 0usize..=40, 0usize..=900, 0usize..=100).prop_map(
         |(words, sentences, syllables, complex_words)| SurfaceCounts {
@@ -670,12 +670,13 @@ pub(crate) fn any_file_summary() -> impl Strategy<Value = FileSummary> {
         prop::option::of(any_passive_voice()),
         0usize..=50,
     );
-    (surface, parse, any_passage_worsts(), any_sentence_worsts()).prop_map(
+    let aggregate = prop::sample::select(vec![Aggregate::Worst, Aggregate::P90]);
+    let worsts = (aggregate, any_passage_worsts(), any_sentence_worsts());
+    (surface, parse, worsts).prop_map(
         |(
             (spans, words, counts, readability),
             (nominalizations, mean_dependency_distance, passive_voice, parsed_sentences),
-            worst_passages,
-            worst_sentences,
+            (aggregate, worst_passages, worst_sentences),
         )| FileSummary {
             spans,
             words,
@@ -685,6 +686,7 @@ pub(crate) fn any_file_summary() -> impl Strategy<Value = FileSummary> {
             mean_dependency_distance,
             passive_voice,
             parsed_sentences,
+            aggregate,
             worst_passages,
             worst_sentences,
         },
