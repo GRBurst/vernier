@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::analysis::{Absence, FileAnalysis};
+use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
 use crate::block::Block;
 use crate::nominalization::NominalizationCount;
 use crate::prose::{SourceFormat, blocks, prose};
@@ -21,8 +21,31 @@ pub struct FileSummary {
     pub nominalizations: NominalizationCount,
     /// The file's mean dependency distance, or why it is absent.
     pub mean_dependency_distance: Result<f64, Absence>,
-    /// The file's passive constructions; `None` when no sentence was parsed.
-    pub passives: Option<usize>,
+    /// The file's passive voice; `None` when no sentence was parsed.
+    pub passive_voice: Option<PassiveVoice>,
+    /// The sentences the parser gave a tree.
+    pub parsed_sentences: usize,
+}
+
+/// A file's passive constructions, and how many of its parsed sentences hold one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassiveVoice {
+    pub passives: usize,
+    pub sentences_with_passive: usize,
+}
+
+/// The passive voice of `file`'s parsed sentences, absent when none was parsed, and their number.
+pub fn passive_voice(file: &FileAnalysis) -> (Option<PassiveVoice>, usize) {
+    let parsed: Vec<&SentenceSyntax> = file
+        .sentences
+        .iter()
+        .filter_map(|s| s.syntax.parsed())
+        .collect();
+    let voice = (!parsed.is_empty()).then(|| PassiveVoice {
+        passives: parsed.iter().map(|s| s.passives.len()).sum(),
+        sentences_with_passive: parsed.iter().filter(|s| !s.passives.is_empty()).count(),
+    });
+    (voice, parsed.len())
 }
 
 /// The rows of `analyze`'s table, in order.
@@ -44,6 +67,7 @@ pub const METRICS: [&str; 10] = [
 /// and passives from `file`, the analysis of `source` read as `format` (with or without a parse;
 /// this adds no parse).
 pub fn summarize(source: &str, format: SourceFormat, file: &FileAnalysis) -> FileSummary {
+    let (voice, parsed_sentences) = passive_voice(file);
     FileSummary {
         spans: prose(source, format).len(),
         words: blocks(source, format)
@@ -54,7 +78,8 @@ pub fn summarize(source: &str, format: SourceFormat, file: &FileAnalysis) -> Fil
         readability: file.readability,
         nominalizations: file.nominalizations,
         mean_dependency_distance: file.mean_dependency_distance(),
-        passives: file.passives,
+        passive_voice: voice,
+        parsed_sentences,
     }
 }
 
@@ -112,8 +137,8 @@ fn values(summary: &FileSummary) -> [String; METRICS.len()] {
         render_nominalizations(summary.nominalizations),
         present_or_absent(
             summary
-                .passives
-                .map(|n| n.to_string())
+                .passive_voice
+                .map(|v| v.passives.to_string())
                 .ok_or(Absence::NoParse),
         ),
     ]
@@ -307,7 +332,8 @@ mod tests {
             readability: None,
             nominalizations: NominalizationCount::default(),
             mean_dependency_distance: Err(Absence::NoParse),
-            passives: None,
+            passive_voice: None,
+            parsed_sentences: 0,
         };
         assert_eq!(
             render(Path::new("notes.md"), &summary).lines().next(),
@@ -345,7 +371,8 @@ mod tests {
                 words: 100,
             },
             mean_dependency_distance: Err(Absence::NoParse),
-            passives: None,
+            passive_voice: None,
+            parsed_sentences: 0,
         };
         assert_eq!(
             render(Path::new("notes.md"), &summary),
@@ -475,6 +502,7 @@ mod tests {
             let surface = unparsed(&md);
             let file = parsed(&md);
             let summary = summarize(&md, SourceFormat::Markdown, &file);
+            let (voice, parsed_sentences) = passive_voice(&file);
             prop_assert_eq!(summary, FileSummary {
                 spans: surface.spans,
                 words: surface.words,
@@ -482,7 +510,8 @@ mod tests {
                 readability: surface.readability,
                 nominalizations: file.nominalizations,
                 mean_dependency_distance: file.mean_dependency_distance(),
-                passives: file.passives,
+                passive_voice: voice,
+                parsed_sentences,
             });
         }
     }
@@ -502,7 +531,13 @@ mod tests {
         assert_eq!(surface.nominalizations.nominalizations, 4);
         assert_eq!(summary.nominalizations.nominalizations, 3);
         assert!(summary.mean_dependency_distance.is_ok());
-        assert_eq!(summary.passives, Some(0));
+        assert_eq!(
+            summary.passive_voice,
+            Some(PassiveVoice {
+                passives: 0,
+                sentences_with_passive: 0
+            })
+        );
     }
 
     /// Given the PASSIVE sentence and a parser that finds every sentence too long for the model
@@ -520,7 +555,7 @@ mod tests {
         )
         .unwrap();
         let summary = summarize(source, SourceFormat::Markdown, &file);
-        assert_eq!(summary.passives, None);
+        assert_eq!(summary.passive_voice, None);
         let rendered = render(Path::new("p.md"), &summary);
         assert_eq!(
             row(&rendered, "passive voice"),
@@ -596,6 +631,69 @@ mod tests {
             let n = summary.nominalizations;
             let ratio = n.ratio().map_or("absent (no words)".to_owned(), |r| format!("{r:.3} ({} of {} words)", n.nominalizations, n.words));
             prop_assert_eq!(row(&rendered, "nominalization ratio"), Some(ratio.as_str()));
+        }
+    }
+
+    mod passive_voice_counts {
+        use super::THRESHOLDS;
+        use crate::analysis::{analyze, analyze_parsed};
+        use crate::prose::SourceFormat;
+        use crate::summary::{PassiveVoice, passive_voice};
+        use crate::testing::{
+            EveryTooLong, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT, any_file_analysis,
+            tokens_from_conllu,
+        };
+        use proptest::prelude::*;
+
+        proptest! {
+            /// Given any analysis (no parser, every sentence too long, mixed, every sentence
+            /// parsed; 0..=2 constructions per parsed sentence)
+            /// When its passive voice is counted
+            /// Then it is present exactly when a sentence was parsed, counts the file's passives
+            /// and at most that many sentences with one, none exactly when there is no passive,
+            /// and the parsed sentences are those with a tree (P18)
+            #[test]
+            fn passive_voice_counts_constructions_and_their_sentences(file in any_file_analysis()) {
+                let (voice, parsed) = passive_voice(&file);
+                let with_tree = file.sentences.iter().filter(|s| s.syntax.parsed().is_some()).count();
+                prop_assert_eq!(parsed, with_tree);
+                prop_assert_eq!(voice.is_some(), parsed > 0);
+                prop_assert_eq!(voice.map(|v| v.passives), file.passives);
+                if let Some(v) = voice {
+                    prop_assert!(v.sentences_with_passive <= parsed.min(v.passives), "{:?} of {}", v, parsed);
+                    prop_assert_eq!(v.sentences_with_passive == 0, v.passives == 0, "{:?}", v);
+                }
+            }
+        }
+
+        /// Given `PASSIVE_TEXT` (two passive constructions in one sentence) parsed from
+        /// `PASSIVE_CONLLU`, found too long for the model, and not parsed
+        /// When its passive voice is counted
+        /// Then the parse gives 2 passives in 1 of 1 parsed sentences; the other two give none
+        /// and 0 parsed sentences (W5)
+        #[test]
+        fn passive_voice_counts_the_sentences_holding_one() {
+            let format = SourceFormat::Markdown;
+            let mut parser = FixtureParser(vec![(
+                PASSIVE_TEXT.to_owned(),
+                tokens_from_conllu(PASSIVE_CONLLU),
+            )]);
+            let parsed = analyze_parsed(PASSIVE_TEXT, format, &THRESHOLDS, &mut parser).unwrap();
+            assert_eq!(
+                passive_voice(&parsed),
+                (
+                    Some(PassiveVoice {
+                        passives: 2,
+                        sentences_with_passive: 1
+                    }),
+                    1
+                )
+            );
+            let too_long =
+                analyze_parsed(PASSIVE_TEXT, format, &THRESHOLDS, &mut EveryTooLong).unwrap();
+            assert_eq!(passive_voice(&too_long), (None, 0));
+            let unparsed = analyze(PASSIVE_TEXT, format, &THRESHOLDS);
+            assert_eq!(passive_voice(&unparsed), (None, 0));
         }
     }
 }

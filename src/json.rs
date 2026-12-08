@@ -84,7 +84,7 @@ impl MetricsJson {
             mean_dependency_distance: s.mean_dependency_distance.ok(),
             nominalizations: s.nominalizations.nominalizations,
             nominalization_ratio: s.nominalizations.ratio(),
-            passives: s.passives,
+            passives: s.passive_voice.map(|v| v.passives),
         }
     }
 }
@@ -292,7 +292,7 @@ mod tests {
                 prop_assert_eq!(&m["nominalizations"], &Value::from(s.nominalizations.nominalizations));
                 prop_assert_eq!(&m["nominalization_ratio"], &number_or_null(s.nominalizations.ratio()));
                 prop_assert_eq!(&m["mean_dependency_distance"], &number_or_null(s.mean_dependency_distance.ok()));
-                prop_assert_eq!(&m["passives"], &s.passives.map_or(Value::Null, Value::from));
+                prop_assert_eq!(&m["passives"], &s.passive_voice.map(|v| v.passives).map_or(Value::Null, Value::from));
                 let listed = file["diagnostics"].as_array().unwrap();
                 prop_assert_eq!(listed.len(), report.diagnostics.len());
                 for (d, expected) in listed.iter().zip(report.diagnostics) {
