@@ -253,3 +253,21 @@ Verdict is `PASSED`, `FAILED` or `NOT_RUN` (with reason).
 - Non-blocking: N1 "(question N)" and a fold-back instruction would dangle in the folded spec; N2 rounding of exact binary ties undefined (Rust rounds half to even); N3 center-embedding distance called "words" against M3a c6's tokens; N4 "every key always present" lost in pass 1 (audit 024 case); N5 "no row per sentence" covered `check --format compact`; N6 the aggregate Non-Goal also carries the whole-file-values marker; N7 "which stays as written" ambiguous.
 - Repairs (main, same day, all applied; not re-reviewed, since PROCESS stops after four passes): Non-Goal and question 2's fallback limited to `check`'s text and compact output, its JSON changes like `analyze`'s; "(delta 001, question N)"; the fold-back instruction marked not folded back; half-to-even rounding stated; distance of M3a c6; `metrics` holds every key, always present; Non-Goal on rows names `analyze`; aggregate Non-Goal tagged with both; Provenance wording. Mock fold-back passes spec-check, 0 errors.
 - Residue for the user: the review gate ends FAILED by count after four passes; the pass-4 repairs are small wording repairs, but unreviewed.
+
+## Delta 001 — Clarification — 2026-12-08
+
+- Verdict: PASSED
+- Date: 2026-12-08
+- Decided by: the user, who on 2026-12-08 delegated the eight open questions to the evidence; source: the evidence report [2026-12-08-vernier-open-questions-answered.md](2026-12-08-vernier-open-questions-answered.md) with [measurements/document-aggregates.md](measurements/document-aggregates.md) (commit e44ddfc), its verdict adopted in full by main (coordinator). The delta was rewritten without markers by `d001-rewrite`.
+- Open questions: 8, each → carrier (M6 criteria as numbered in the delta):
+  - 4 (unit): the worst sliding passage of about 100 words for FRE, FKGL, Fog and the nominalization ratio; sentence length and the syntactic metrics per sentence → Definitions *Passage*, *Unit and candidates of a metric*; M6 1, 4; Non-Goal "over a single sentence or a paragraph". Departs from the user's pick (sentence), by the delegation.
+  - F (floor): none; the reason `no sentence of 8 words or more` is gone → Definitions *Unit and candidates of a metric*; M6 5.
+  - W (whole-file values): stay in their own column → Definitions *File metrics*; M6 8, 9.
+  - P (passive voice): the file's count with `in N of M sentences` (parsed sentences holding one; JSON `sentences_with_passive`, `parsed_sentences`), not the worst sentence's count → Definitions *File metrics*; M6 8, 9; Non-Goal on a worst passive count. Departs from the user's tick, by the delegation.
+  - 1 (aggregate): `analyze --aggregate worst|p90`, default `worst`, no `mean`; p90 nearest rank over the same candidates, FRE at rank ⌈n/10⌉ → Definitions *Worst unit and 90th percentile*; M6 7, 10; Non-Goal on a mean.
+  - 3 (p90 column): none; p90 only through the flag → M6 10; Non-Goal on a fixed percentile column.
+  - 2 (`check` per-file line): yes, `text` only, `PATH: worst <label> <value> at LINE:COL (max <max>)` per broken rule, joined with `; ` → M6 13; Non-Goal on `compact`.
+  - 5 (run level): yes, `analyze` run block (text, JSON `run`) and `check`'s last `run:` line, the same `Option<Worst>` fold → Definitions *Run metrics*; M6 8, 11, 12, 14.
+- Also decided while rewriting (coordinator, 2026-12-08; each with its one-line reason in the delta's *Decisions*): a coverage passage ending with the file's last sentence where no passage does (the measured passages leave trailing sentences of 16 of 56 repository files in none; it changes the worst value in 2 files, recorded in the delta's Evidence); the run block and run line only for two or more reported files, JSON `run` `null` otherwise; a p90 value has a position (the first candidate with that value); `check --aggregate` is a usage error.
+- Stand-in for the Phase 1 gate (BACKLOG 13): the delta folded into `.sdd/d001-fold/spec.md` (Scope bullet, six Definitions entries, Provenance entry, seven Non-Goals, M5 criteria 3 and 5 superseded, two references, M6 appended) passes `just spec-check` with 0 errors and 0 markers.
+- Next: one fresh review pass of the rewritten delta, then Spec-Approval.
