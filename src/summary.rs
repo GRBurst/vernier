@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
 use crate::block::Block;
 use crate::nominalization::NominalizationCount;
+use crate::passage::{Passage, passages};
 use crate::position::{LineIndex, Position, PositionError};
 use crate::prose::{SourceFormat, blocks};
 use crate::readability::{Readability, SurfaceCounts};
@@ -124,23 +125,51 @@ fn located_sentences(
     })
 }
 
+/// Where each sentence of a file lies (`sentences[i]` is the file's `i`-th sentence's) and each
+/// of its passages, in passage order: the units a run pools (delta 001 M7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocatedUnits {
+    pub sentences: Vec<Span>,
+    pub passages: Vec<(Span, Passage)>,
+}
+
+/// Every sentence and passage of `file`, the analysis of `source`, located in `source`.
+pub fn locate_units(source: &str, file: &FileAnalysis) -> Result<LocatedUnits, PositionError> {
+    let index = LineIndex::new(source);
+    let sentences = file
+        .sentences
+        .iter()
+        .map(|s| span(&index, &s.source_range))
+        .collect::<Result<_, _>>()?;
+    let passages = passages(&file.sentences)
+        .into_iter()
+        .map(|p| Ok((span(&index, &p.source_range)?, p)))
+        .collect::<Result<_, _>>()?;
+    Ok(LocatedUnits {
+        sentences,
+        passages,
+    })
+}
+
+/// The positions of `range`'s ends.
+fn span(index: &LineIndex<'_>, range: &Range<usize>) -> Result<Span, PositionError> {
+    Ok(Span {
+        start: index.position(range.start)?,
+        end: index.position(range.end)?,
+    })
+}
+
 /// A worst value with its source range turned into positions.
 fn locate<T>(
     worst: MetricWorst<T, Range<usize>>,
     index: &LineIndex<'_>,
 ) -> Result<MetricWorst<T, Span>, PositionError> {
-    let span = |range: Range<usize>| -> Result<Span, PositionError> {
-        Ok(Span {
-            start: index.position(range.start)?,
-            end: index.position(range.end)?,
-        })
-    };
     Ok(match worst {
         MetricWorst::Absent(absence) => MetricWorst::Absent(absence),
         MetricWorst::NoCandidate => MetricWorst::NoCandidate,
         MetricWorst::Found { value, at } => MetricWorst::Found {
             value,
-            at: at.map(span).transpose()?,
+            at: at.map(|range| span(index, &range)).transpose()?,
         },
     })
 }
@@ -1170,6 +1199,120 @@ mod tests {
             assert_eq!(at(&w.nominalization_ratio), None);
             let length = at(&summary.worst_sentences.sentence_length);
             assert_eq!(length.map(|s| line_column(s.start)), Some((3, 20)));
+        }
+    }
+
+    mod units {
+        use super::THRESHOLDS;
+        use crate::analysis::{FileAnalysis, analyze};
+        use crate::passage::passages;
+        use crate::position::{LineIndex, Position, PositionError};
+        use crate::prose::SourceFormat;
+        use crate::summary::{Span, locate_units};
+        use crate::testing::{any_file_analysis, markdown_document, source_for};
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+        use std::ops::Range;
+
+        /// P15: every sentence of `file` located at its source range's positions, in order, and
+        /// every passage of its sentences in passage order with its range's positions.
+        fn units_law(source: &str, file: &FileAnalysis) -> Result<(), TestCaseError> {
+            let fail = |e: PositionError| TestCaseError::fail(e.to_string());
+            let index = LineIndex::new(source);
+            let span = |r: &Range<usize>| -> Result<Span, TestCaseError> {
+                Ok(Span {
+                    start: index.position(r.start).map_err(fail)?,
+                    end: index.position(r.end).map_err(fail)?,
+                })
+            };
+            let units = locate_units(source, file).map_err(fail)?;
+            let sentences = file
+                .sentences
+                .iter()
+                .map(|s| span(&s.source_range))
+                .collect::<Result<Vec<Span>, TestCaseError>>()?;
+            prop_assert_eq!(units.sentences, sentences);
+            let all = passages(&file.sentences)
+                .into_iter()
+                .map(|p| Ok((span(&p.source_range)?, p)))
+                .collect::<Result<Vec<_>, TestCaseError>>()?;
+            prop_assert_eq!(units.passages, all);
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a Markdown document's analysis and a synthetic analysis with its source
+            /// When their units are located
+            /// Then each sentence and each passage is at its source range's positions, in order;
+            /// a source one byte short of the last sentence's end is out of bounds (P15)
+            #[test]
+            fn every_unit_is_located_at_its_source_range(
+                d in markdown_document(),
+                file in any_file_analysis(),
+            ) {
+                units_law(&d, &analyze(&d, SourceFormat::Markdown, &THRESHOLDS))?;
+                let source = source_for(&file);
+                units_law(&source, &file)?;
+                if let Some(last) = file.sentences.last() {
+                    let short = &source[..source.len() - 1];
+                    prop_assert_eq!(
+                        locate_units(short, &file),
+                        Err(PositionError::OutOfBounds { offset: last.source_range.end, len: short.len() })
+                    );
+                }
+            }
+        }
+
+        fn line_column(p: Position) -> (usize, usize) {
+            (p.line(), p.column())
+        }
+
+        /// Given `passages.md` (15 sentences on lines 3, 5, 7, 9 and 11)
+        /// When its units are located
+        /// Then its sentences start where the fixture's lines put them; its 5 passages start at
+        /// 3:1, 3:25, 3:44, 3:82 and 3:82, the sliding one from 3:82 ending at 11:20 and the
+        /// coverage passage at 11:59 (W7)
+        #[test]
+        fn the_passages_fixtures_units_are_located() {
+            let source = include_str!("../tests/fixtures/passages.md");
+            let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
+            let units = locate_units(source, &file).unwrap();
+            let starts: Vec<(usize, usize)> = units
+                .sentences
+                .iter()
+                .map(|s| line_column(s.start))
+                .collect();
+            assert_eq!(
+                starts,
+                [
+                    (3, 1),
+                    (3, 25),
+                    (3, 44),
+                    (3, 82),
+                    (3, 123),
+                    (5, 1),
+                    (5, 107),
+                    (5, 198),
+                    (7, 1),
+                    (7, 38),
+                    (7, 69),
+                    (7, 98),
+                    (9, 1),
+                    (11, 1),
+                    (11, 21)
+                ]
+            );
+            let passages: Vec<((usize, usize), (usize, usize))> = units
+                .passages
+                .iter()
+                .map(|(s, _)| (line_column(s.start), line_column(s.end)))
+                .collect();
+            assert_eq!(
+                passages.iter().map(|p| p.0).collect::<Vec<_>>(),
+                [(3, 1), (3, 25), (3, 44), (3, 82), (3, 82)]
+            );
+            assert_eq!(passages[3].1, (11, 20));
+            assert_eq!(passages[4].1, (11, 59));
         }
     }
 

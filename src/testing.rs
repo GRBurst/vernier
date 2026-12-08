@@ -430,6 +430,12 @@ pub(crate) fn any_file_analysis() -> impl Strategy<Value = FileAnalysis> {
         .prop_map(|(mode, knobs, draws)| file_from(mode, knobs, &draws))
 }
 
+/// A source for a synthetic analysis: `a` up to its last sentence's end, so every offset of its
+/// ranges is a character boundary on line 1.
+pub(crate) fn source_for(file: &FileAnalysis) -> String {
+    "a".repeat(file.sentences.last().map_or(0, |s| s.source_range.end))
+}
+
 fn file_from(mode: ParseMode, knobs: Knobs, draws: &[SentenceDraw]) -> FileAnalysis {
     let mut end = 0;
     let sentences: Vec<SentenceAnalysis> = draws
