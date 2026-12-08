@@ -1,10 +1,17 @@
 //! Test support for the syntactic metrics (spec 001 M3a): hand-built parses in CoNLL-U and a
 //! generator of well-formed dependency trees.
 
+use std::ops::Range;
+
 use proptest::prelude::*;
 use proptest::sample::Index;
 
+use crate::analysis::{FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax};
 use crate::dependency::{Parse, Parser, Token};
+use crate::nominalization::NominalizationCount;
+use crate::passive::Passive;
+use crate::readability::{SurfaceCounts, readability};
+use crate::syntax::{CenterEmbedding, DependencyDistance, SyntacticMetrics};
 
 /// The tokens of a CoNLL-U sentence: every line starting with a digit, except multiword ranges
 /// (`7-8`) and empty nodes (`8.1`), columns ID FORM LEMMA
@@ -261,4 +268,266 @@ pub(crate) fn markdown_document() -> impl Strategy<Value = String> {
             });
         prop::collection::vec(paragraph, 0..=8).prop_map(|paragraphs| paragraphs.join("\n\n"))
     })
+}
+
+/// Why a `FixtureParser` gave no parse: the sentence's text is not in its table.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("no parse for {0:?}")]
+pub(crate) struct Unparsable(pub(crate) String);
+
+/// Knows the parses of a fixed table of sentence texts and fails on any other text.
+pub(crate) struct FixtureParser(pub(crate) Vec<(String, Vec<Token>)>);
+
+impl Parser for FixtureParser {
+    type Error = Unparsable;
+
+    fn parse(&mut self, sentence: &str) -> Result<Parse, Unparsable> {
+        self.0
+            .iter()
+            .find(|(text, _)| text == sentence)
+            .map(|(_, tokens)| Parse::Tokens(tokens.clone()))
+            .ok_or_else(|| Unparsable(sentence.to_owned()))
+    }
+}
+
+/// How a generated file's sentences were parsed: no parser ran, every sentence too long for the
+/// model, each sentence parsed or too long at random, or every sentence parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParseMode {
+    NoParser,
+    AllTooLong,
+    Mixed,
+    AllParsed,
+}
+
+/// File-level switches, each forcing one syntactic metric to its extreme in every parsed
+/// sentence of the file.
+#[derive(Debug, Clone, Copy)]
+struct Knobs {
+    no_clauses: bool,
+    flat: bool,
+    no_content_dependency: bool,
+    no_embedding: bool,
+    zero_between: bool,
+}
+
+/// One parsed sentence's random syntax before the file's knobs apply.
+#[derive(Debug, Clone)]
+struct SyntaxDraw {
+    dependencies: usize,
+    extra_distance: usize,
+    depth: usize,
+    clauses: usize,
+    words_between: Vec<usize>,
+    passives: usize,
+}
+
+/// One sentence's random choices before the file's parse mode and knobs apply.
+#[derive(Debug, Clone)]
+struct SentenceDraw {
+    gap: usize,
+    length: usize,
+    words: usize,
+    extra_syllables: usize,
+    complex_words: usize,
+    nominalizations: usize,
+    parsed_if_mixed: bool,
+    syntax: SyntaxDraw,
+}
+
+fn knobs() -> impl Strategy<Value = Knobs> {
+    let on = || prop::bool::weighted(0.3);
+    (on(), on(), on(), on(), on()).prop_map(
+        |(no_clauses, flat, no_content_dependency, no_embedding, zero_between)| Knobs {
+            no_clauses,
+            flat,
+            no_content_dependency,
+            no_embedding,
+            zero_between,
+        },
+    )
+}
+
+fn syntax_draw() -> impl Strategy<Value = SyntaxDraw> {
+    (
+        prop_oneof![Just(0usize), 1usize..=8],
+        0usize..=20,
+        0usize..=6,
+        0usize..=3,
+        prop::collection::vec(0usize..=8, 0..=2),
+        0usize..=2,
+    )
+        .prop_map(
+            |(dependencies, extra_distance, depth, clauses, words_between, passives)| SyntaxDraw {
+                dependencies,
+                extra_distance,
+                depth,
+                clauses,
+                words_between,
+                passives,
+            },
+        )
+}
+
+fn sentence_draw() -> impl Strategy<Value = SentenceDraw> {
+    (
+        0usize..=3,
+        1usize..=60,
+        1usize..=40,
+        0usize..=60,
+        0usize..=40,
+        prop_oneof![3 => Just(0usize), 1 => 0usize..=40],
+        any::<bool>(),
+        syntax_draw(),
+    )
+        .prop_map(
+            |(
+                gap,
+                length,
+                words,
+                extra_syllables,
+                complex_words,
+                nominalizations,
+                parsed_if_mixed,
+                syntax,
+            )| {
+                SentenceDraw {
+                    gap,
+                    length,
+                    words,
+                    extra_syllables,
+                    complex_words,
+                    nominalizations,
+                    parsed_if_mixed,
+                    syntax,
+                }
+            },
+        )
+}
+
+/// A synthetic analysis: 0..=12 sentences with increasing disjoint source ranges, 1..=40 words
+/// and nominalizations ≤ words (often 0), and a parse mode for the file; a parsed sentence has
+/// 0..=2 passive constructions and syntax under the file's knobs (every clause count 0, every
+/// tree depth 0, no content dependency, no center-embedding, every center-embedding with 0 words
+/// between; each on in about 30% of files). The file is consistent with its sentences: summed
+/// counts and their scores, summed nominalizations, the parsed sentences' summed dependency
+/// distance (`None` without a parser) and passives (`None` without a parsed sentence).
+pub(crate) fn any_file_analysis() -> impl Strategy<Value = FileAnalysis> {
+    let mode = prop::sample::select(vec![
+        ParseMode::NoParser,
+        ParseMode::AllTooLong,
+        ParseMode::Mixed,
+        ParseMode::AllParsed,
+    ]);
+    (
+        mode,
+        knobs(),
+        prop::collection::vec(sentence_draw(), 0..=12),
+    )
+        .prop_map(|(mode, knobs, draws)| file_from(mode, knobs, &draws))
+}
+
+fn file_from(mode: ParseMode, knobs: Knobs, draws: &[SentenceDraw]) -> FileAnalysis {
+    let mut end = 0;
+    let sentences: Vec<SentenceAnalysis> = draws
+        .iter()
+        .map(|draw| {
+            let start = end + draw.gap;
+            end = start + draw.length;
+            sentence_from(start..end, draw, syntax_of(mode, knobs, draw, start))
+        })
+        .collect();
+    let totals: SurfaceCounts = sentences.iter().map(|s| s.counts).sum();
+    let parsed: Vec<&SentenceSyntax> = sentences.iter().filter_map(|s| s.syntax.parsed()).collect();
+    let dependency_distance =
+        (mode != ParseMode::NoParser).then(|| parsed.iter().map(|s| s.metrics.distance).sum());
+    let passives = (!parsed.is_empty()).then(|| parsed.iter().map(|s| s.passives.len()).sum());
+    FileAnalysis {
+        spans: usize::from(!sentences.is_empty()),
+        totals,
+        readability: readability(totals),
+        dependency_distance,
+        nominalizations: sentences.iter().map(|s| s.nominalizations).sum(),
+        passives,
+        sentences,
+    }
+}
+
+fn sentence_from(
+    source_range: Range<usize>,
+    draw: &SentenceDraw,
+    syntax: Syntax,
+) -> SentenceAnalysis {
+    let counts = SurfaceCounts {
+        words: draw.words,
+        sentences: 1,
+        syllables: draw.words + draw.extra_syllables,
+        complex_words: draw.complex_words.min(draw.words),
+    };
+    SentenceAnalysis {
+        source_range,
+        counts,
+        readability: readability(counts),
+        flags: Vec::new(),
+        syntax,
+        nominalizations: NominalizationCount {
+            nominalizations: draw.nominalizations.min(draw.words),
+            words: draw.words,
+        },
+    }
+}
+
+fn syntax_of(mode: ParseMode, knobs: Knobs, draw: &SentenceDraw, start: usize) -> Syntax {
+    let too_long = Syntax::TooLong {
+        pieces: 600,
+        max: 509,
+    };
+    match mode {
+        ParseMode::NoParser => Syntax::Unparsed,
+        ParseMode::AllTooLong => too_long,
+        ParseMode::Mixed if !draw.parsed_if_mixed => too_long,
+        ParseMode::Mixed | ParseMode::AllParsed => {
+            Syntax::Parsed(parsed_syntax(knobs, &draw.syntax, start))
+        }
+    }
+}
+
+fn parsed_syntax(knobs: Knobs, draw: &SyntaxDraw, start: usize) -> SentenceSyntax {
+    let dependencies = if knobs.no_content_dependency {
+        0
+    } else {
+        draw.dependencies
+    };
+    let total = if dependencies == 0 {
+        0
+    } else {
+        dependencies + draw.extra_distance
+    };
+    let embedding = |&words_between: &usize| CenterEmbedding {
+        subject: "proposal".to_owned(),
+        verb: "caused".to_owned(),
+        words_between: if knobs.zero_between { 0 } else { words_between },
+    };
+    SentenceSyntax {
+        metrics: SyntacticMetrics {
+            distance: DependencyDistance {
+                total,
+                dependencies,
+            },
+            depth: if knobs.flat { 0 } else { draw.depth },
+            clauses: if knobs.no_clauses { 0 } else { draw.clauses },
+            center_embeddings: if knobs.no_embedding {
+                Vec::new()
+            } else {
+                draw.words_between.iter().map(embedding).collect()
+            },
+        },
+        flags: Vec::new(),
+        passives: (0..draw.passives)
+            .map(|i| Passive {
+                verb: "written".to_owned(),
+                source_offset: start + i,
+            })
+            .collect(),
+    }
 }

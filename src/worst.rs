@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::analysis::{Absence, FileAnalysis};
+use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
 use crate::nominalization::NominalizationCount;
 use crate::passage::{Passage, passages};
 use crate::readability::{Readability, readability};
@@ -127,6 +127,100 @@ fn ratio_worst(all: &[Passage]) -> MetricWorst<NominalizationCount, Range<usize>
             value: count,
             at: (count.nominalizations > 0).then(|| w.unit.source_range.clone()),
         }
+    })
+}
+
+/// The worst values of the sentence metrics; the syntactic ones come from parsed sentences only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SentenceWorsts<L> {
+    pub sentence_length: MetricWorst<usize, L>,
+    pub mean_dependency_distance: MetricWorst<f64, L>,
+    pub tree_depth: MetricWorst<usize, L>,
+    pub subordinate_clauses: MetricWorst<usize, L>,
+    pub center_embedding: MetricWorst<usize, L>,
+}
+
+/// The worst sentence of `file` for each sentence metric, located by its source range.
+pub fn sentence_worsts(file: &FileAnalysis) -> SentenceWorsts<Range<usize>> {
+    let parsed: Vec<(&SentenceSyntax, &Range<usize>)> = file
+        .sentences
+        .iter()
+        .filter_map(|s| Some((s.syntax.parsed()?, &s.source_range)))
+        .collect();
+    let any_parsed = !parsed.is_empty();
+    SentenceWorsts {
+        sentence_length: highest(
+            file.sentences
+                .iter()
+                .map(|s| (s.counts.words, &s.source_range)),
+            MetricWorst::Absent(Absence::NoSentences),
+            |_| true,
+        ),
+        mean_dependency_distance: highest(
+            parsed
+                .iter()
+                .filter_map(|&(x, r)| Some((x.metrics.mdd()?, r))),
+            unless_parsed(
+                any_parsed,
+                MetricWorst::Absent(Absence::NoContentDependency),
+            ),
+            |_| true,
+        ),
+        tree_depth: highest(
+            parsed.iter().map(|&(x, r)| (x.metrics.depth, r)),
+            MetricWorst::Absent(Absence::NoParse),
+            |_| true,
+        ),
+        subordinate_clauses: highest(
+            parsed.iter().map(|&(x, r)| (x.metrics.clauses, r)),
+            MetricWorst::Absent(Absence::NoParse),
+            |&clauses| clauses > 0,
+        ),
+        center_embedding: highest(
+            parsed
+                .iter()
+                .filter_map(|&(x, r)| Some((deepest_embedding(x)?, r))),
+            unless_parsed(any_parsed, MetricWorst::NoCandidate),
+            |_| true,
+        ),
+    }
+}
+
+/// The most words between any of a parsed sentence's center-embedded subjects and verbs.
+fn deepest_embedding(syntax: &SentenceSyntax) -> Option<usize> {
+    syntax
+        .metrics
+        .center_embeddings
+        .iter()
+        .map(|c| c.words_between)
+        .max()
+}
+
+/// `without_candidate` when some sentence was parsed, else absent with `no parse`.
+fn unless_parsed<T>(
+    any_parsed: bool,
+    without_candidate: MetricWorst<T, Range<usize>>,
+) -> MetricWorst<T, Range<usize>> {
+    if any_parsed {
+        without_candidate
+    } else {
+        MetricWorst::Absent(Absence::NoParse)
+    }
+}
+
+/// The first highest candidate, located at its range when `located` holds for its value;
+/// `without_candidate` when there is none.
+fn highest<'a, T: PartialOrd>(
+    candidates: impl IntoIterator<Item = (T, &'a Range<usize>)>,
+    without_candidate: MetricWorst<T, Range<usize>>,
+    located: fn(&T) -> bool,
+) -> MetricWorst<T, Range<usize>> {
+    let candidates = candidates
+        .into_iter()
+        .map(|(value, unit)| Worst { value, unit });
+    worst(Harder::Higher, candidates).map_or(without_candidate, |w| MetricWorst::Found {
+        at: located(&w.value).then(|| w.unit.clone()),
+        value: w.value,
     })
 }
 
@@ -299,14 +393,14 @@ mod tests {
         use proptest::test_runner::TestCaseError;
         use std::ops::Range;
 
-        const THRESHOLDS: Thresholds = Thresholds {
+        pub(super) const THRESHOLDS: Thresholds = Thresholds {
             max_sentence_len: 25,
             max_mdd: 3.0,
             max_tree_depth: 5,
             max_clauses: 2,
         };
 
-        fn analyzed(source: &str) -> FileAnalysis {
+        pub(super) fn analyzed(source: &str) -> FileAnalysis {
             analyze(source, SourceFormat::Markdown, &THRESHOLDS)
         }
 
@@ -457,7 +551,7 @@ mod tests {
         }
 
         /// The source text of a found worst value's location.
-        fn text_at<T: std::fmt::Debug>(
+        pub(super) fn text_at<T: std::fmt::Debug>(
             source: &str,
             worst: &MetricWorst<T, Range<usize>>,
         ) -> String {
@@ -467,7 +561,7 @@ mod tests {
             }
         }
 
-        fn value<T: Copy + std::fmt::Debug>(worst: &MetricWorst<T, Range<usize>>) -> T {
+        pub(super) fn value<T: Copy + std::fmt::Debug>(worst: &MetricWorst<T, Range<usize>>) -> T {
             match worst {
                 MetricWorst::Found { value, .. } => *value,
                 other => panic!("not found: {other:?}"),
@@ -540,6 +634,326 @@ mod tests {
                     at: None
                 }
             );
+        }
+    }
+
+    mod sentence_metrics {
+        use super::harder_than;
+        use super::passage_metrics::{THRESHOLDS, analyzed, text_at, value};
+        use crate::analysis::{Absence, FileAnalysis, SentenceSyntax, analyze_parsed};
+        use crate::dependency::Parser;
+        use crate::prose::SourceFormat;
+        use crate::testing::{
+            EXAMPLE_CONLLU, EXAMPLE_TEXT, EveryTooLong, FixtureParser, PASSIVE_TEXT,
+            ProjectedRoots, any_file_analysis, tokens_from_conllu,
+        };
+        use crate::worst::{Harder, MetricWorst, SentenceWorsts, sentence_worsts};
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+        use std::fmt::Debug;
+        use std::ops::Range;
+
+        type Located<T> = MetricWorst<T, Range<usize>>;
+
+        #[allow(clippy::unwrap_used)]
+        // why: a test helper; clippy's allow-unwrap-in-tests covers only #[test] items (audit 003).
+        fn parsed_with<P: Parser>(source: &str, parser: &mut P) -> FileAnalysis {
+            analyze_parsed(source, SourceFormat::Markdown, &THRESHOLDS, parser).unwrap()
+        }
+
+        /// The parsed sentences of `file` with their source ranges, in order.
+        fn parsed_sentences(file: &FileAnalysis) -> Vec<(&SentenceSyntax, Range<usize>)> {
+            file.sentences
+                .iter()
+                .filter_map(|s| Some((s.syntax.parsed()?, s.source_range.clone())))
+                .collect()
+        }
+
+        /// The reason of an absent worst value.
+        fn absence<T, L>(worst: &MetricWorst<T, L>) -> Option<Absence> {
+            match worst {
+                MetricWorst::Absent(reason) => Some(*reason),
+                MetricWorst::NoCandidate | MetricWorst::Found { .. } => None,
+            }
+        }
+
+        /// The location of a found worst value.
+        fn at_of<T, L: Clone>(worst: &MetricWorst<T, L>) -> Option<L> {
+            match worst {
+                MetricWorst::Found { at, .. } => at.clone(),
+                MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+            }
+        }
+
+        /// False only for a worst value found without a location.
+        fn located<T, L>(worst: &MetricWorst<T, L>) -> bool {
+            !matches!(worst, MetricWorst::Found { at: None, .. })
+        }
+
+        /// P14 for one metric: found exactly when it has a candidate; its value is a candidate's,
+        /// no candidate is greater, and when located it is at the first candidate with that value.
+        fn first_greatest<T: PartialOrd + Debug>(
+            name: &str,
+            got: &Located<T>,
+            candidates: &[(T, Range<usize>)],
+        ) -> Result<(), TestCaseError> {
+            let MetricWorst::Found { value, at } = got else {
+                prop_assert!(
+                    candidates.is_empty(),
+                    "{}: {:?} with a candidate",
+                    name,
+                    got
+                );
+                return Ok(());
+            };
+            let first = candidates.iter().position(|(v, _)| v == value);
+            prop_assert!(first.is_some(), "{}: {:?} is no candidate's", name, value);
+            prop_assert!(
+                !candidates
+                    .iter()
+                    .any(|(v, _)| harder_than(Harder::Higher, v, value)),
+                "{}: a candidate is greater than {:?}",
+                name,
+                value
+            );
+            if let Some(at) = at {
+                prop_assert_eq!(at, &candidates[first.unwrap_or_default()].1, "{}", name);
+            }
+            Ok(())
+        }
+
+        /// P14 over the five metrics, each with its candidates as the Definitions state them.
+        fn candidates_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
+            let w = sentence_worsts(file);
+            let parsed = parsed_sentences(file);
+            let pick = |f: fn(&SentenceSyntax) -> Option<usize>| -> Vec<(usize, Range<usize>)> {
+                parsed
+                    .iter()
+                    .filter_map(|(x, r)| Some((f(x)?, r.clone())))
+                    .collect()
+            };
+            let lengths: Vec<(usize, Range<usize>)> = file
+                .sentences
+                .iter()
+                .map(|s| (s.counts.words, s.source_range.clone()))
+                .collect();
+            let mdds: Vec<(f64, Range<usize>)> = parsed
+                .iter()
+                .filter_map(|(x, r)| Some((x.metrics.mdd()?, r.clone())))
+                .collect();
+            first_greatest("sentence length", &w.sentence_length, &lengths)?;
+            first_greatest("MDD", &w.mean_dependency_distance, &mdds)?;
+            first_greatest(
+                "tree depth",
+                &w.tree_depth,
+                &pick(|x| Some(x.metrics.depth)),
+            )?;
+            first_greatest(
+                "clauses",
+                &w.subordinate_clauses,
+                &pick(|x| Some(x.metrics.clauses)),
+            )?;
+            first_greatest(
+                "center-embedding",
+                &w.center_embedding,
+                &pick(|x| {
+                    x.metrics
+                        .center_embeddings
+                        .iter()
+                        .map(|c| c.words_between)
+                        .max()
+                }),
+            )
+        }
+
+        /// P13: a worst 0 of subordinate clauses has no location, every other found value has one.
+        fn unit_law(w: &SentenceWorsts<Range<usize>>) -> Result<(), TestCaseError> {
+            if let MetricWorst::Found { value, at } = &w.subordinate_clauses {
+                prop_assert_eq!(at.is_none(), *value == 0, "{:?}", w.subordinate_clauses);
+            }
+            prop_assert!(located(&w.sentence_length), "{:?}", w.sentence_length);
+            prop_assert!(
+                located(&w.mean_dependency_distance),
+                "{:?}",
+                w.mean_dependency_distance
+            );
+            prop_assert!(located(&w.tree_depth), "{:?}", w.tree_depth);
+            prop_assert!(located(&w.center_embedding), "{:?}", w.center_embedding);
+            Ok(())
+        }
+
+        /// P15: each absence and `NoCandidate` exactly for its reason.
+        fn absence_law(file: &FileAnalysis) -> Result<(), TestCaseError> {
+            let w = sentence_worsts(file);
+            let parsed = parsed_sentences(file);
+            let none_parsed = parsed.is_empty();
+            let no_parse = Some(Absence::NoParse);
+            prop_assert_eq!(
+                absence(&w.sentence_length) == Some(Absence::NoSentences),
+                file.sentences.is_empty()
+            );
+            prop_assert_eq!(absence(&w.tree_depth) == no_parse, none_parsed);
+            prop_assert_eq!(absence(&w.subordinate_clauses) == no_parse, none_parsed);
+            prop_assert_eq!(
+                absence(&w.mean_dependency_distance) == no_parse,
+                none_parsed
+            );
+            prop_assert_eq!(absence(&w.center_embedding) == no_parse, none_parsed);
+            let no_mdd = parsed.iter().all(|(x, _)| x.metrics.mdd().is_none());
+            prop_assert_eq!(
+                absence(&w.mean_dependency_distance) == Some(Absence::NoContentDependency),
+                !none_parsed && no_mdd
+            );
+            let no_embedding = parsed
+                .iter()
+                .all(|(x, _)| x.metrics.center_embeddings.is_empty());
+            prop_assert_eq!(
+                w.center_embedding == MetricWorst::NoCandidate,
+                !none_parsed && no_embedding
+            );
+            Ok(())
+        }
+
+        proptest! {
+            /// Given any analysis (no parser, every sentence too long, mixed, every sentence
+            /// parsed; with the generator's knobs)
+            /// When its worst sentence values are taken
+            /// Then each metric is found exactly when it has a candidate, with the greatest
+            /// candidate value, at the first candidate holding it (P14); found values are located
+            /// except a worst 0 of subordinate clauses (P13)
+            #[test]
+            fn the_worst_sentence_is_the_first_greatest_candidate(file in any_file_analysis()) {
+                candidates_law(&file)?;
+                unit_law(&sentence_worsts(&file))?;
+            }
+
+            /// Given any analysis
+            /// When its worst sentence values are taken
+            /// Then each is absent exactly for its reason, center-embedding without a candidate
+            /// exactly when parsed sentences hold none (P15), and the worst MDD is absent for the
+            /// whole file's reason (P17)
+            #[test]
+            fn sentence_worsts_are_absent_for_their_reasons(file in any_file_analysis()) {
+                absence_law(&file)?;
+                prop_assert_eq!(
+                    file.mean_dependency_distance().err(),
+                    absence(&sentence_worsts(&file).mean_dependency_distance)
+                );
+            }
+
+            /// Given any analysis
+            /// When its worst syntactic values are taken
+            /// Then each location is a parsed sentence's, never a too-long or unparsed one's (P16)
+            #[test]
+            fn syntactic_worsts_are_at_parsed_sentences(file in any_file_analysis()) {
+                let w = sentence_worsts(&file);
+                let parsed: Vec<Range<usize>> =
+                    parsed_sentences(&file).into_iter().map(|(_, r)| r).collect();
+                let syntactic = [
+                    at_of(&w.mean_dependency_distance),
+                    at_of(&w.tree_depth),
+                    at_of(&w.subordinate_clauses),
+                    at_of(&w.center_embedding),
+                ];
+                for at in syntactic.into_iter().flatten() {
+                    prop_assert!(parsed.contains(&at), "{:?} is no parsed sentence", at);
+                }
+            }
+        }
+
+        /// Given `Go.` and `Stop!`, each parsed as one projected root (no content dependency)
+        /// When the file's worst sentence values are taken
+        /// Then tree depth is 0 at `Go.`, subordinate clauses 0 at no location, center-embedding
+        /// has no candidate, MDD is absent with `no content dependency`, and sentence length (1
+        /// and 1) is at the first sentence (W4)
+        #[test]
+        fn projected_roots_have_a_located_depth_0_and_no_unit_for_0_clauses() {
+            let source = "Go.\n\nStop!\n";
+            let w = sentence_worsts(&parsed_with(source, &mut ProjectedRoots));
+            assert_eq!(value(&w.tree_depth), 0);
+            assert_eq!(text_at(source, &w.tree_depth), "Go.");
+            assert_eq!(
+                w.subordinate_clauses,
+                MetricWorst::Found { value: 0, at: None }
+            );
+            assert_eq!(w.center_embedding, MetricWorst::NoCandidate);
+            assert_eq!(
+                w.mean_dependency_distance,
+                MetricWorst::Absent(Absence::NoContentDependency)
+            );
+            assert_eq!(value(&w.sentence_length), 1);
+            assert_eq!(text_at(source, &w.sentence_length), "Go.");
+        }
+
+        /// Given `PASSIVE_TEXT` found too long for the model
+        /// When its worst sentence values are taken
+        /// Then the four syntactic ones are absent with `no parse`; sentence length is found (W4)
+        #[test]
+        fn a_file_too_long_for_the_model_has_no_syntactic_worst() {
+            let w = sentence_worsts(&parsed_with(PASSIVE_TEXT, &mut EveryTooLong));
+            let no_parse = Absence::NoParse;
+            assert_eq!(w.mean_dependency_distance, MetricWorst::Absent(no_parse));
+            assert_eq!(w.tree_depth, MetricWorst::Absent(no_parse));
+            assert_eq!(w.subordinate_clauses, MetricWorst::Absent(no_parse));
+            assert_eq!(w.center_embedding, MetricWorst::Absent(no_parse));
+            assert_eq!(value(&w.sentence_length), 13);
+            assert_eq!(text_at(PASSIVE_TEXT, &w.sentence_length), PASSIVE_TEXT);
+        }
+
+        /// Given `EXAMPLE_TEXT` parsed from `EXAMPLE_CONLLU`
+        /// When its worst sentence values are taken
+        /// Then tree depth is 4, subordinate clauses 1, center-embedding 8 and MDD 32/12, each at
+        /// the sentence (W4)
+        #[test]
+        fn the_example_sentence_is_its_own_worst_syntax() {
+            let mut parser = FixtureParser(vec![(
+                EXAMPLE_TEXT.to_owned(),
+                tokens_from_conllu(EXAMPLE_CONLLU),
+            )]);
+            let w = sentence_worsts(&parsed_with(EXAMPLE_TEXT, &mut parser));
+            assert_eq!(value(&w.tree_depth), 4);
+            assert_eq!(value(&w.subordinate_clauses), 1);
+            assert_eq!(value(&w.center_embedding), 8);
+            assert_eq!(value(&w.mean_dependency_distance), 32.0 / 12.0);
+            for text in [
+                text_at(EXAMPLE_TEXT, &w.tree_depth),
+                text_at(EXAMPLE_TEXT, &w.subordinate_clauses),
+                text_at(EXAMPLE_TEXT, &w.center_embedding),
+                text_at(EXAMPLE_TEXT, &w.mean_dependency_distance),
+            ] {
+                assert_eq!(text, EXAMPLE_TEXT);
+            }
+        }
+
+        /// Given `X & runs.` parsed by hand: `X` the subject of `runs`, the symbol `&` a clause
+        /// between them (no word)
+        /// When its worst center-embedding is taken
+        /// Then it is found with 0 words between, at the sentence (W4)
+        #[test]
+        fn a_center_embedding_of_0_words_is_a_located_candidate() {
+            let text = "X & runs.";
+            let conllu = "\
+1	X	x	NOUN	_	_	3	nsubj	_	_
+2	&	&	SYM	_	_	1	acl	_	_
+3	runs	run	VERB	_	_	0	root	_	_
+4	.	.	PUNCT	_	_	3	punct	_	_
+";
+            let mut parser = FixtureParser(vec![(text.to_owned(), tokens_from_conllu(conllu))]);
+            let w = sentence_worsts(&parsed_with(text, &mut parser));
+            assert_eq!(value(&w.center_embedding), 0);
+            assert_eq!(text_at(text, &w.center_embedding), text);
+        }
+
+        /// Given `long.md` (sentences of 3, 30 and 4 words), unparsed
+        /// When its worst sentence length is taken
+        /// Then it is 30, at the sentence starting `This sentence keeps` (W3)
+        #[test]
+        fn the_long_fixtures_longest_sentence_is_its_worst() {
+            let source = include_str!("../tests/fixtures/long.md");
+            let w = sentence_worsts(&analyzed(source));
+            assert_eq!(value(&w.sentence_length), 30);
+            let text = text_at(source, &w.sentence_length);
+            assert!(text.starts_with("This sentence keeps"), "{text}");
         }
     }
 }
