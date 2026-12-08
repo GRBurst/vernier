@@ -307,15 +307,30 @@ pub const METRICS: [&str; 13] = [
 /// The table's cells, one row per label of `METRICS`: the label, the worst value, its unit's
 /// position and the whole-file value.
 pub fn rows(summary: &FileSummary) -> [[String; 4]; 13] {
-    let cells = row_cells(summary);
+    labelled(cells(summary, line_column))
+}
+
+/// Each row's cells behind its label of `METRICS`.
+fn labelled(cells: [[String; 3]; 13]) -> [[String; 4]; 13] {
     std::array::from_fn(|i| {
         let [worst, at, whole] = cells[i].clone();
         [METRICS[i].to_owned(), worst, at, whole]
     })
 }
 
-/// The `worst`, `at` and `whole file` cells of each row, in the order of `METRICS`.
-fn row_cells(summary: &FileSummary) -> [[String; 3]; 13] {
+/// A file unit's position: `LINE:COL` of its start.
+fn line_column(span: &Span) -> String {
+    format!("{}:{}", span.start.line(), span.start.column())
+}
+
+/// A run unit's position: `PATH:LINE:COL` of its start.
+fn path_line_column(at: &RunSpan<'_>) -> String {
+    format!("{}:{}", at.path, line_column(&at.span))
+}
+
+/// The `worst`, `at` and `whole` cells of each row, in the order of `METRICS`; `at` writes a
+/// unit's position.
+fn cells<L>(summary: &Summary<L>, at: fn(&L) -> String) -> [[String; 3]; 13] {
     let (p, s, c) = (
         &summary.worst_passages,
         &summary.worst_sentences,
@@ -338,26 +353,30 @@ fn row_cells(summary: &FileSummary) -> [[String; 3]; 13] {
             &p.flesch_reading_ease,
             two_decimals,
             score(|r| r.flesch_reading_ease),
+            at,
         ),
         metric_cells(
             &p.flesch_kincaid_grade,
             two_decimals,
             score(|r| r.flesch_kincaid_grade),
+            at,
         ),
-        metric_cells(&p.gunning_fog, two_decimals, score(|r| r.gunning_fog)),
+        metric_cells(&p.gunning_fog, two_decimals, score(|r| r.gunning_fog), at),
         metric_cells(
             &s.sentence_length,
             integer,
             score(|r| r.average_sentence_length),
+            at,
         ),
-        metric_cells(&s.mean_dependency_distance, two_decimals, mdd),
-        metric_cells(&s.tree_depth, integer, NOTHING.to_owned()),
-        metric_cells(&s.subordinate_clauses, integer, NOTHING.to_owned()),
-        metric_cells(&s.center_embedding, integer, NOTHING.to_owned()),
+        metric_cells(&s.mean_dependency_distance, two_decimals, mdd, at),
+        metric_cells(&s.tree_depth, integer, NOTHING.to_owned(), at),
+        metric_cells(&s.subordinate_clauses, integer, NOTHING.to_owned(), at),
+        metric_cells(&s.center_embedding, integer, NOTHING.to_owned(), at),
         metric_cells(
             &p.nominalization_ratio,
             worst_ratio,
             render_nominalizations(summary.nominalizations),
+            at,
         ),
         count_cells(passive_voice_cell(summary)),
     ]
@@ -384,22 +403,23 @@ fn count_cells(whole: String) -> [String; 3] {
 }
 
 /// A metric's worst value written by `format` (`none` without a candidate, `absent (…)`), its
-/// unit's `LINE:COL` (`-` without one), and `whole`.
-fn metric_cells<T>(
-    worst: &MetricWorst<T, Span>,
+/// unit's position written by `position` (`-` without one), and `whole`.
+fn metric_cells<T, L>(
+    worst: &MetricWorst<T, L>,
     format: fn(&T) -> String,
     whole: String,
+    position: fn(&L) -> String,
 ) -> [String; 3] {
     let (value, at) = match worst {
         MetricWorst::Absent(absence) => (absent(*absence), None),
         MetricWorst::NoCandidate => ("none".to_owned(), None),
-        MetricWorst::Found { value, at } => (format(value), *at),
+        MetricWorst::Found { value, at } => (format(value), at.as_ref()),
     };
-    let at = at.map_or_else(
-        || NOTHING.to_owned(),
-        |span| format!("{}:{}", span.start.line(), span.start.column()),
-    );
-    [value, at, whole]
+    [
+        value,
+        at.map_or_else(|| NOTHING.to_owned(), position),
+        whole,
+    ]
 }
 
 /// A worst ratio: three decimals with its count; a ratio of 0, which names no passage, `0.000`
@@ -414,7 +434,7 @@ fn worst_ratio(n: &NominalizationCount) -> String {
 
 /// Passive voice's whole-file value: its count, with the parsed sentences holding one among all
 /// parsed sentences.
-fn passive_voice_cell(summary: &FileSummary) -> String {
+fn passive_voice_cell<L>(summary: &Summary<L>) -> String {
     summary.passive_voice.map_or_else(
         || absent(Absence::NoParse),
         |v| {
@@ -455,6 +475,29 @@ pub fn render(path: &Path, summary: &FileSummary) -> String {
     );
     let table: Vec<[String; 4]> = std::iter::once(header(summary.aggregate, "whole file"))
         .chain(rows(summary))
+        .collect();
+    std::iter::once(head)
+        .chain(layout(&table))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The cells of the run block's table, one row per label of `METRICS`: as `rows`, each unit's
+/// position written `PATH:LINE:COL`.
+pub fn run_rows(run: &RunSummary<'_>) -> [[String; 4]; 13] {
+    labelled(cells(&run.metrics, path_line_column))
+}
+
+/// The run block `analyze` prints after the last file's table (delta 001 M7): the line
+/// `run: N files, P prose spans, W words`, then the run's table: the header (`metric`, the
+/// aggregate, `at`, `whole run`) and `run_rows`.
+pub fn render_run(run: &RunSummary<'_>) -> String {
+    let head = format!(
+        "run: {} files, {} prose spans, {} words",
+        run.files, run.metrics.spans, run.metrics.words
+    );
+    let table: Vec<[String; 4]> = std::iter::once(header(run.metrics.aggregate, "whole run"))
+        .chain(run_rows(run))
         .collect();
     std::iter::once(head)
         .chain(layout(&table))
@@ -1425,14 +1468,15 @@ mod tests {
 
     mod run {
         use super::THRESHOLDS;
+        use super::cells::{expected, line_column};
         use crate::analysis::{Absence, FileAnalysis, analyze};
         use crate::nominalization::NominalizationCount;
         use crate::position::{Position, PositionError};
         use crate::prose::SourceFormat;
         use crate::readability::{SurfaceCounts, readability};
         use crate::summary::{
-            FileSummary, LocatedUnits, PassiveVoice, RunFile, RunSpan, RunSummary, locate_units,
-            summarize, summarize_run,
+            FileSummary, LocatedUnits, PassiveVoice, RunFile, RunSpan, RunSummary, layout,
+            locate_units, render_run, rows, run_rows, summarize, summarize_run,
         };
         use crate::syntax::DependencyDistance;
         use crate::testing::{METRIC_NAMES, any_run, found, harder_of, nine};
@@ -1608,7 +1652,53 @@ mod tests {
             }
         }
 
-        fn line_column(p: Position) -> (usize, usize) {
+        /// P21: the run block is the run line, then the layout of the header and `run_rows`;
+        /// the rows are M6 P20's with `PATH:LINE:COL`; under `Worst` each located row reads as
+        /// its file's row, its position behind its file's path.
+        fn run_block_law(r: &RunSummary<'_>, files: &[RunFile<'_>]) -> Result<(), TestCaseError> {
+            let m = &r.metrics;
+            let head = format!(
+                "run: {} files, {} prose spans, {} words",
+                r.files, m.spans, m.words
+            );
+            let header = ["metric", m.aggregate.label(), "at", "whole run"].map(str::to_owned);
+            let table: Vec<[String; 4]> = std::iter::once(header).chain(run_rows(r)).collect();
+            let block: Vec<String> = std::iter::once(head).chain(layout(&table)).collect();
+            prop_assert_eq!(render_run(r), block.join("\n"));
+            let position = |at: &RunSpan<'_>| format!("{}:{}", at.path, line_column(&at.span));
+            prop_assert_eq!(run_rows(r).to_vec(), expected(m, position));
+            if m.aggregate == Aggregate::Worst {
+                for row in run_rows(r).iter().filter(|row| row[2] != "-") {
+                    let agrees = files.iter().any(|f| {
+                        rows(f.summary).iter().any(|own| {
+                            own[0] == row[0]
+                                && own[1] == row[1]
+                                && format!("{}:{}", f.path, own[2]) == row[2]
+                        })
+                    });
+                    prop_assert!(agrees, "{:?} is no file's row", row);
+                }
+            }
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a run of 0..=4 files and an aggregate
+            /// When its run block is rendered
+            /// Then it is the run line and the table of the header `metric`, the aggregate, `at`,
+            /// `whole run` and M6's 13 rows, each position `PATH:LINE:COL`; under `Worst` a
+            /// located row is its file's row with the path (P21)
+            #[test]
+            fn the_run_block_is_its_line_and_its_table(run in any_run(), a in aggregate()) {
+                let measured = measured(&run, a)?;
+                let files = run_files(&run, &measured);
+                if let Some(r) = summarize_run(&files, a) {
+                    run_block_law(&r, &files)?;
+                }
+            }
+        }
+
+        fn position_of(p: Position) -> (usize, usize) {
             (p.line(), p.column())
         }
 
@@ -1673,8 +1763,8 @@ mod tests {
             assert_eq!(
                 (
                     fkgl.path,
-                    line_column(fkgl.span.start),
-                    line_column(fkgl.span.end)
+                    position_of(fkgl.span.start),
+                    position_of(fkgl.span.end)
                 ),
                 ("passages.md", (3, 82), (11, 20))
             );
@@ -1686,7 +1776,7 @@ mod tests {
                 panic!("{:?}", m.worst_sentences.sentence_length);
             };
             assert_eq!(
-                (length.path, line_column(length.span.start)),
+                (length.path, position_of(length.span.start)),
                 ("long.md", (3, 20))
             );
         }
@@ -1732,7 +1822,7 @@ mod tests {
                 panic!("{:?}", r.metrics.worst_sentences.sentence_length);
             };
             assert_eq!(
-                (value, at.path, line_column(at.span.start)),
+                (value, at.path, position_of(at.span.start)),
                 (11, "b.md", (1, 139))
             );
             let b = measured[1].0.worst_sentences.sentence_length;
@@ -1747,7 +1837,7 @@ mod tests {
         use crate::nominalization::NominalizationCount;
         use crate::prose::SourceFormat;
         use crate::readability::Readability;
-        use crate::summary::{FileSummary, Span, layout, render, rows, summarize};
+        use crate::summary::{FileSummary, Span, Summary, layout, render, rows, summarize};
         use crate::testing::{
             EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT,
             ProjectedRoots, any_file_summary, markdown_document, tokens_from_conllu,
@@ -1758,22 +1848,25 @@ mod tests {
 
         type Rows = [[String; 4]; 13];
 
-        fn position(at: Option<Span>) -> String {
-            at.map_or_else(
-                || "-".to_owned(),
-                |span| format!("{}:{}", span.start.line(), span.start.column()),
-            )
+        /// A file unit's position: `LINE:COL` of its start.
+        pub(in crate::summary) fn line_column(span: &Span) -> String {
+            format!("{}:{}", span.start.line(), span.start.column())
         }
 
-        /// The `worst` and `at` cells of a worst value, a found value written by `format`.
-        fn worst_cells<T>(
-            worst: &MetricWorst<T, Span>,
-            format: impl Fn(&T, Option<Span>) -> String,
+        /// The `worst` and `at` cells of a worst value, a found value written by `format`, its
+        /// position by `position` (`-` without one).
+        fn worst_cells<T, L>(
+            worst: &MetricWorst<T, L>,
+            format: impl Fn(&T) -> String,
+            position: &impl Fn(&L) -> String,
         ) -> [String; 2] {
             match worst {
                 MetricWorst::Absent(reason) => [format!("absent ({reason})"), "-".to_owned()],
                 MetricWorst::NoCandidate => ["none".to_owned(), "-".to_owned()],
-                MetricWorst::Found { value, at } => [format(value, *at), position(*at)],
+                MetricWorst::Found { value, at } => [
+                    format(value),
+                    at.as_ref().map_or_else(|| "-".to_owned(), position),
+                ],
             }
         }
 
@@ -1795,12 +1888,17 @@ mod tests {
 
         /// Each row as the delta states it: the labels of *File metrics* in order, a count's
         /// `-`, `-` and value, a metric's worst value in its kind's format (`none`, `absent
-        /// (…)`), its `LINE:COL` or `-`, and its whole-file value or `-`.
-        fn expected(s: &FileSummary) -> Vec<[String; 4]> {
+        /// (…)`), its unit's position written by `position` (`LINE:COL` in a file) or `-`, and
+        /// its whole-file value or `-`.
+        pub(in crate::summary) fn expected<L>(
+            s: &Summary<L>,
+            position: impl Fn(&L) -> String,
+        ) -> Vec<[String; 4]> {
             let (p, w, c) = (&s.worst_passages, &s.worst_sentences, s.counts);
-            let two = |v: &f64, _: Option<Span>| format!("{v:.2}");
-            let int = |v: &usize, _: Option<Span>| v.to_string();
-            let ratio = |n: &NominalizationCount, _: Option<Span>| {
+            let at = &position;
+            let two = |v: &f64| format!("{v:.2}");
+            let int = |v: &usize| v.to_string();
+            let ratio = |n: &NominalizationCount| {
                 if n.nominalizations == 0 {
                     "0.000".to_owned()
                 } else {
@@ -1829,47 +1927,47 @@ mod tests {
                 count_row("complex words", c.complex_words.to_string()),
                 row(
                     "Flesch Reading Ease",
-                    worst_cells(&p.flesch_reading_ease, two),
+                    worst_cells(&p.flesch_reading_ease, two, at),
                     score(|r| r.flesch_reading_ease),
                 ),
                 row(
                     "Flesch-Kincaid Grade",
-                    worst_cells(&p.flesch_kincaid_grade, two),
+                    worst_cells(&p.flesch_kincaid_grade, two, at),
                     score(|r| r.flesch_kincaid_grade),
                 ),
                 row(
                     "Gunning Fog",
-                    worst_cells(&p.gunning_fog, two),
+                    worst_cells(&p.gunning_fog, two, at),
                     score(|r| r.gunning_fog),
                 ),
                 row(
                     "sentence length",
-                    worst_cells(&w.sentence_length, int),
+                    worst_cells(&w.sentence_length, int, at),
                     score(|r| r.average_sentence_length),
                 ),
                 row(
                     "mean dependency distance",
-                    worst_cells(&w.mean_dependency_distance, two),
+                    worst_cells(&w.mean_dependency_distance, two, at),
                     mdd,
                 ),
                 row(
                     "tree depth",
-                    worst_cells(&w.tree_depth, int),
+                    worst_cells(&w.tree_depth, int, at),
                     "-".to_owned(),
                 ),
                 row(
                     "subordinate clauses",
-                    worst_cells(&w.subordinate_clauses, int),
+                    worst_cells(&w.subordinate_clauses, int, at),
                     "-".to_owned(),
                 ),
                 row(
                     "center-embedding",
-                    worst_cells(&w.center_embedding, int),
+                    worst_cells(&w.center_embedding, int, at),
                     "-".to_owned(),
                 ),
                 row(
                     "nominalization ratio",
-                    worst_cells(&p.nominalization_ratio, ratio),
+                    worst_cells(&p.nominalization_ratio, ratio, at),
                     counted(s.nominalizations),
                 ),
                 count_row("passive voice", passive),
@@ -1936,7 +2034,7 @@ mod tests {
             /// kind's format (P20)
             #[test]
             fn every_cell_reads_in_its_kinds_format(s in any_file_summary()) {
-                prop_assert_eq!(rows(&s).to_vec(), expected(&s));
+                prop_assert_eq!(rows(&s).to_vec(), expected(&s, line_column));
             }
 
             /// Given a Markdown document summarized from its analysis
@@ -1946,7 +2044,7 @@ mod tests {
             fn a_documents_cells_read_in_their_kinds_format(d in markdown_document()) {
                 let file = analyze(&d, SourceFormat::Markdown, &THRESHOLDS);
                 let s = summarize(&d, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
-                prop_assert_eq!(rows(&s).to_vec(), expected(&s));
+                prop_assert_eq!(rows(&s).to_vec(), expected(&s, line_column));
             }
         }
 

@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use clap::Parser;
-use vernier::analysis::{Thresholds, analyze};
+use vernier::analysis::{FileAnalysis, Thresholds, analyze};
 use vernier::cli::Cli;
 use vernier::prose::SourceFormat;
-use vernier::summary::{FileSummary, render, summarize};
+use vernier::summary::{
+    FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
+};
 use vernier::worst::Aggregate;
 
 fn fixture(name: &str) -> PathBuf {
@@ -58,6 +60,45 @@ fn vernier(args: &[&str], files: &[&Path]) -> Output {
 fn expected_line(path: &Path) -> String {
     let source = std::fs::read_to_string(path).unwrap();
     render(path, &unparsed_summary(path, &source))
+}
+
+/// The run block the library computes for `paths` analyzed without a parser, in that order
+/// (delta 001 M7 criterion 5), with its newline.
+// why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+#[allow(clippy::unwrap_used)]
+fn expected_run(paths: &[&Path]) -> String {
+    let read: Vec<(String, String, FileAnalysis, SourceFormat)> = paths
+        .iter()
+        .map(|p| {
+            let source = std::fs::read_to_string(p).unwrap();
+            let format = SourceFormat::from_path(p);
+            let analysis = analyze(&source, format, &THRESHOLDS);
+            (p.display().to_string(), source, analysis, format)
+        })
+        .collect();
+    let measured: Vec<(FileSummary, LocatedUnits)> = read
+        .iter()
+        .map(|(_, source, analysis, format)| {
+            (
+                summarize(source, *format, analysis, Aggregate::Worst).unwrap(),
+                locate_units(source, analysis).unwrap(),
+            )
+        })
+        .collect();
+    let files: Vec<RunFile<'_>> = read
+        .iter()
+        .zip(&measured)
+        .map(|((path, _, analysis, _), (summary, units))| RunFile {
+            path,
+            analysis,
+            summary,
+            units,
+        })
+        .collect();
+    format!(
+        "{}\n",
+        render_run(&summarize_run(&files, Aggregate::Worst).unwrap())
+    )
 }
 
 /// The library's summary of a file.
@@ -122,7 +163,8 @@ fn assert_rows_follow_the_library(table: &[&str], path: &Path) {
 /// Given a readable Markdown file and a readable plain-text file
 /// When `vernier analyze` runs on both
 /// Then each file's summary line is followed by its table, whose rows give its sentence counts
-/// and its four scores to 2 decimals as the library computes them, and it exits 0
+/// and its four scores to 2 decimals as the library computes them, then the run block's line,
+/// header and 13 rows (delta 001 M7 criterion 5), and it exits 0
 #[test]
 fn analyze_prints_surface_metrics() {
     let (md, txt) = (fixture("sample.md"), fixture("plain.txt"));
@@ -131,7 +173,7 @@ fn analyze_prints_surface_metrics() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
     let per_file = 2 + vernier::summary::METRICS.len();
-    assert_eq!(lines.len(), 2 * per_file, "{stdout}");
+    assert_eq!(lines.len(), 2 * per_file + 2 + 13, "{stdout}");
     for (i, path) in [&md, &txt].into_iter().enumerate() {
         assert_rows_follow_the_library(&lines[per_file * i..per_file * (i + 1)], path);
     }
@@ -333,9 +375,62 @@ fn analyze_prints_the_passages_fixtures_table_exactly() {
     );
 }
 
+/// Given `long.md` and `passages.md`, in that order, and no model
+/// When `vernier analyze` runs on both from the crate's directory
+/// Then it prints each file's table as it does alone (M6 criteria 9 and 10), then delta 001 M7
+/// criterion 8's run block exactly; the no-model notice on stderr; exit 0
+#[test]
+fn analyze_prints_the_run_block_of_two_files_exactly() {
+    let (long, passages) = ("tests/fixtures/long.md", "tests/fixtures/passages.md");
+    let alone = |path| {
+        String::from_utf8_lossy(&vernier_in_the_crate(&["analyze", path]).stdout).into_owned()
+    };
+    let out = vernier_in_the_crate(&["analyze", long, passages]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        alone(long)
+            + &alone(passages)
+            + "run: 2 files, 7 prose spans, 164 words\n\
+               \x20 metric                    worst                    at                               whole run\n\
+               \x20 sentences                 -                        -                                18\n\
+               \x20 syllables                 -                        -                                250\n\
+               \x20 complex words             -                        -                                20\n\
+               \x20 Flesch Reading Ease       56.33                    tests/fixtures/passages.md:3:82  68.62\n\
+               \x20 Flesch-Kincaid Grade      7.66                     tests/fixtures/passages.md:3:82  5.95\n\
+               \x20 Gunning Fog               10.44                    tests/fixtures/passages.md:3:82  8.52\n\
+               \x20 sentence length           30                       tests/fixtures/long.md:3:20      9.11\n\
+               \x20 mean dependency distance  absent (no parse)        -                                absent (no parse)\n\
+               \x20 tree depth                absent (no parse)        -                                -\n\
+               \x20 subordinate clauses       absent (no parse)        -                                -\n\
+               \x20 center-embedding          absent (no parse)        -                                -\n\
+               \x20 nominalization ratio      0.093 (10 of 107 words)  tests/fixtures/passages.md:3:82  0.061 (10 of 164 words)\n\
+               \x20 passive voice             -                        -                                absent (no parse)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("{NO_MODEL}\n")
+    );
+}
+
+/// Given `long.md` and `passages.md` and no model
+/// When `vernier analyze --format compact` runs on both
+/// Then it prints what the text format prints, the run block included (delta 001 M7
+/// criterion 5: `text` or `compact`)
+#[test]
+fn analyze_prints_the_run_block_in_compact_too() {
+    let files = ["tests/fixtures/long.md", "tests/fixtures/passages.md"];
+    let text = vernier_in_the_crate(&[&["analyze"], &files[..]].concat());
+    let compact = vernier_in_the_crate(&[&["analyze", "--format", "compact"], &files[..]].concat());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("\nrun: 2 files"));
+    assert_eq!(compact.stdout, text.stdout);
+    assert_eq!(compact.status.code(), Some(0));
+}
+
 /// Given a readable Markdown file and a readable plain-text file
 /// When `vernier analyze` runs on both
-/// Then it prints one summary line per file, in order, and exits 0
+/// Then it prints one summary per file, in order, then the run block of both (delta 001 M7
+/// criterion 5), and exits 0
 #[test]
 fn analyze_prints_span_and_word_counts_per_file() {
     let (md, txt) = (fixture("sample.md"), fixture("plain.txt"));
@@ -344,7 +439,7 @@ fn analyze_prints_span_and_word_counts_per_file() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(
         stdout,
-        format!("{}\n{}\n", expected_line(&md), expected_line(&txt))
+        format!("{}\n{}\n", expected_line(&md), expected_line(&txt)) + &expected_run(&[&md, &txt])
     );
 }
 
@@ -435,8 +530,8 @@ const NO_MODEL: &str = "vernier: no --model-path given; syntactic metrics skippe
 
 /// Given two readable files and no `--model-path`
 /// When `vernier analyze` and `vernier check --format compact` run on both
-/// Then stderr holds the no-model notice exactly once, stdout is the surface output, and the
-/// exit code is judged on surface rules
+/// Then stderr holds the no-model notice exactly once, stdout is the surface output (with
+/// `analyze`'s run block, delta 001 M7 criterion 5), and the exit code is judged on surface rules
 #[test]
 fn no_model_prints_one_notice_and_keeps_stdout() {
     let (md, long) = (fixture("sample.md"), fixture("long.md"));
@@ -445,6 +540,7 @@ fn no_model_prints_one_notice_and_keeps_stdout() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         format!("{}\n{}\n", expected_line(&md), expected_line(&long))
+            + &expected_run(&[&md, &long])
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),

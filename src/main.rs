@@ -17,7 +17,9 @@ use vernier::json::{self, FileReport};
 use vernier::onnx::OnnxParser;
 use vernier::position::{LineIndex, Position, PositionError};
 use vernier::prose::SourceFormat;
-use vernier::summary::{FileSummary, render, summarize};
+use vernier::summary::{
+    FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
+};
 use vernier::worst::Aggregate;
 
 /// Exit code when every file was reported and, for `check`, no sentence was flagged.
@@ -126,6 +128,9 @@ struct Report {
     summary: FileSummary,
     diagnostics: Vec<Diagnostic>,
     too_long: Vec<TooLong>,
+    /// The file's analysis and its located units, for the run (delta 001 M7).
+    analysis: FileAnalysis,
+    units: LocatedUnits,
 }
 
 /// A sentence the model could not take: where it starts, its subword pieces and the maximum.
@@ -184,6 +189,7 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
             (OutputFormat::Json, Some((_, report))) => reports.push(report),
             (OutputFormat::Text | OutputFormat::Compact, Some((source, report))) => {
                 print_report(args.format, mode, &source, &report, style, out)?;
+                reports.push(report);
             }
         }
         outcomes.push(outcome);
@@ -191,6 +197,7 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
     if args.format == OutputFormat::Json {
         outcomes.push(print_document(mode.aggregate(), &reports, out, err)?);
     }
+    print_run(mode, args.format, &reports, out)?;
     out.flush()?;
     Ok(outcomes)
 }
@@ -306,6 +313,8 @@ fn examine<P: SentenceParser>(
         summary,
         diagnostics,
         too_long: too_long(source, &analysis).map_err(ExamineError::Locate)?,
+        units: locate_units(source, &analysis).map_err(ExamineError::Locate)?,
+        analysis,
     })
 }
 
@@ -396,6 +405,37 @@ fn print_report<W: Write>(
                 diagnostic::render_text(&path, source, d, style)
             )
         }),
+    }
+}
+
+/// Writes the run of the reported files after the last file's output: `analyze`'s run block in
+/// `text` and `compact` from two reported files on (delta 001 M7); nothing otherwise.
+fn print_run<W: Write>(
+    mode: Mode,
+    format: OutputFormat,
+    reports: &[Report],
+    out: &mut W,
+) -> io::Result<()> {
+    let paths: Vec<String> = reports
+        .iter()
+        .map(|r| r.path.display().to_string())
+        .collect();
+    let files: Vec<RunFile<'_>> = reports
+        .iter()
+        .zip(&paths)
+        .map(|(r, path)| RunFile {
+            path,
+            analysis: &r.analysis,
+            summary: &r.summary,
+            units: &r.units,
+        })
+        .collect();
+    match (mode, format) {
+        (Mode::Analyze(aggregate), OutputFormat::Text | OutputFormat::Compact) => {
+            summarize_run(&files, aggregate)
+                .map_or(Ok(()), |run| writeln!(out, "{}", render_run(&run)))
+        }
+        (Mode::Check, _) | (Mode::Analyze(_), OutputFormat::Json) => Ok(()),
     }
 }
 

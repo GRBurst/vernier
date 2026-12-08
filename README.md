@@ -6,6 +6,7 @@ Status: spec 001 is approved. M1 (prose extraction) and M2 (sentences, syllables
 ```sh
 vernier analyze README.md                  # per file: M1 line + a table (metric, worst, at, whole file); exit 0
 vernier analyze --aggregate p90 README.md  # the same with each metric's 90th percentile (p90) in place of its worst; --aggregate worst|p90, default worst
+vernier analyze README.md docs/*.md        # two or more files: after the last table a run block (run: N files, P prose spans, W words + a table with PATH:LINE:COL, whole run)
 vernier check README.md                    # warning[CognitiveOverload] per flagged sentence; exit 1 if any; 2 (wins) if a file is unreadable, the model cannot load, a sentence cannot be parsed or stdout cannot be written
 vernier check --format compact README.md   # path:line:col: CognitiveOverload: LongSentence: …
 vernier check --format json README.md      # one JSON document, schema_version 2
