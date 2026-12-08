@@ -6,21 +6,24 @@
 use std::ops::Range;
 use std::path::Path;
 
-use crate::analysis::{Absence, FileAnalysis, SentenceSyntax};
+use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax};
 use crate::block::Block;
 use crate::nominalization::NominalizationCount;
 use crate::passage::{Passage, passages};
 use crate::position::{LineIndex, Position, PositionError};
 use crate::prose::{SourceFormat, blocks};
-use crate::readability::{Readability, SurfaceCounts};
+use crate::readability::{Readability, SurfaceCounts, readability};
+use crate::syntax::DependencyDistance;
 use crate::words::count_words;
 use crate::worst::{
-    Aggregate, MetricWorst, PassageWorsts, SentenceWorsts, passage_worsts, sentence_worsts,
+    Aggregate, MetricWorst, PassageWorsts, SentenceWorsts, passage_aggregates, passage_worsts,
+    sentence_aggregates, sentence_worsts,
 };
 
-/// How much prose one file holds, and how readable it is.
+/// How much prose one file (or a run of files) holds, and how readable it is; `L` locates a
+/// worst (or p90) unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FileSummary {
+pub struct Summary<L> {
     pub spans: usize,
     pub words: usize,
     pub counts: SurfaceCounts,
@@ -35,9 +38,113 @@ pub struct FileSummary {
     /// Which value of each passage and sentence metric the summary holds: its worst or its p90.
     pub aggregate: Aggregate,
     /// The worst (or p90) passage for each passage metric, located in the source.
-    pub worst_passages: PassageWorsts<Span>,
+    pub worst_passages: PassageWorsts<L>,
     /// The worst (or p90) sentence for each sentence metric, located in the source.
-    pub worst_sentences: SentenceWorsts<Span>,
+    pub worst_sentences: SentenceWorsts<L>,
+}
+
+/// One file's summary, its units located by line and column.
+pub type FileSummary = Summary<Span>;
+
+/// Where a run's worst (or p90) unit lies: the path of its file as given, and its span there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunSpan<'a> {
+    pub path: &'a str,
+    pub span: Span,
+}
+
+/// The run of the reported files (delta 001 M7): how many, and their pooled summary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunSummary<'a> {
+    pub files: usize,
+    pub metrics: Summary<RunSpan<'a>>,
+}
+
+/// One reported file of a run: its path as given, its analysis, summary and located units.
+#[derive(Debug, Clone, Copy)]
+pub struct RunFile<'a> {
+    pub path: &'a str,
+    pub analysis: &'a FileAnalysis,
+    pub summary: &'a FileSummary,
+    pub units: &'a LocatedUnits,
+}
+
+/// The run over `files` (the reported files, in the order given), each metric's `aggregate` taken
+/// over the files' pooled passages and sentences; `None` below two files.
+pub fn summarize_run<'a>(files: &[RunFile<'a>], aggregate: Aggregate) -> Option<RunSummary<'a>> {
+    if files.len() < 2 {
+        return None;
+    }
+    let passages: Vec<(RunSpan<'a>, &Passage)> = files
+        .iter()
+        .flat_map(|f| {
+            f.units.passages.iter().map(|(span, p)| {
+                let at = RunSpan {
+                    path: f.path,
+                    span: *span,
+                };
+                (at, p)
+            })
+        })
+        .collect();
+    let sentences: Vec<(RunSpan<'a>, &SentenceAnalysis)> = files
+        .iter()
+        .flat_map(|f| {
+            let spans = f.units.sentences.iter();
+            spans.zip(&f.analysis.sentences).map(|(span, s)| {
+                let at = RunSpan {
+                    path: f.path,
+                    span: *span,
+                };
+                (at, s)
+            })
+        })
+        .collect();
+    let counts: SurfaceCounts = files.iter().map(|f| f.summary.counts).sum();
+    let parsed_sentences = files.iter().map(|f| f.summary.parsed_sentences).sum();
+    Some(RunSummary {
+        files: files.len(),
+        metrics: Summary {
+            spans: files.iter().map(|f| f.summary.spans).sum(),
+            words: files.iter().map(|f| f.summary.words).sum(),
+            counts,
+            readability: readability(counts),
+            nominalizations: files.iter().map(|f| f.summary.nominalizations).sum(),
+            mean_dependency_distance: run_mean_dependency_distance(files, parsed_sentences),
+            passive_voice: run_passive_voice(files),
+            parsed_sentences,
+            aggregate,
+            worst_passages: passage_aggregates(&passages, aggregate),
+            worst_sentences: sentence_aggregates(&sentences, aggregate),
+        },
+    })
+}
+
+/// The whole run's mean dependency distance: over every file's dependencies together.
+fn run_mean_dependency_distance(
+    files: &[RunFile<'_>],
+    parsed_sentences: usize,
+) -> Result<f64, Absence> {
+    if parsed_sentences == 0 {
+        return Err(Absence::NoParse);
+    }
+    files
+        .iter()
+        .filter_map(|f| f.analysis.dependency_distance)
+        .sum::<DependencyDistance>()
+        .mean()
+        .ok_or(Absence::NoContentDependency)
+}
+
+/// The run's passive voice: summed over the files that have one, `None` when none has.
+fn run_passive_voice(files: &[RunFile<'_>]) -> Option<PassiveVoice> {
+    files
+        .iter()
+        .filter_map(|f| f.summary.passive_voice)
+        .reduce(|a, b| PassiveVoice {
+            passives: a.passives + b.passives,
+            sentences_with_passive: a.sentences_with_passive + b.sentences_with_passive,
+        })
 }
 
 /// Where a worst value's unit lies: its first character, and just past its last.
@@ -1313,6 +1420,323 @@ mod tests {
             );
             assert_eq!(passages[3].1, (11, 20));
             assert_eq!(passages[4].1, (11, 59));
+        }
+    }
+
+    mod run {
+        use super::THRESHOLDS;
+        use crate::analysis::{Absence, FileAnalysis, analyze};
+        use crate::nominalization::NominalizationCount;
+        use crate::position::{Position, PositionError};
+        use crate::prose::SourceFormat;
+        use crate::readability::{SurfaceCounts, readability};
+        use crate::summary::{
+            FileSummary, LocatedUnits, PassiveVoice, RunFile, RunSpan, RunSummary, locate_units,
+            summarize, summarize_run,
+        };
+        use crate::syntax::DependencyDistance;
+        use crate::testing::{METRIC_NAMES, any_run, found, harder_of, nine};
+        use crate::worst::{Aggregate, MetricWorst, Worst, worse};
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+
+        type Run = Vec<(String, String, FileAnalysis)>;
+
+        /// Each file's summary under `a` and its located units.
+        fn measured(
+            run: &Run,
+            a: Aggregate,
+        ) -> Result<Vec<(FileSummary, LocatedUnits)>, TestCaseError> {
+            let fail = |e: PositionError| TestCaseError::fail(e.to_string());
+            run.iter()
+                .map(|(_, source, f)| {
+                    Ok((
+                        summarize(source, SourceFormat::Markdown, f, a).map_err(fail)?,
+                        locate_units(source, f).map_err(fail)?,
+                    ))
+                })
+                .collect()
+        }
+
+        fn run_files<'a>(
+            run: &'a Run,
+            measured: &'a [(FileSummary, LocatedUnits)],
+        ) -> Vec<RunFile<'a>> {
+            run.iter()
+                .zip(measured)
+                .map(|((path, _, analysis), (summary, units))| RunFile {
+                    path,
+                    analysis,
+                    summary,
+                    units,
+                })
+                .collect()
+        }
+
+        fn aggregate() -> impl Strategy<Value = Aggregate> {
+            prop_oneof![Just(Aggregate::Worst), Just(Aggregate::P90)]
+        }
+
+        /// P17: the run's counts are the sums of its files'.
+        fn sums_law(run: &RunSummary<'_>, files: &[RunFile<'_>]) -> Result<(), TestCaseError> {
+            let sum =
+                |f: fn(&FileSummary) -> usize| files.iter().map(|x| f(x.summary)).sum::<usize>();
+            let m = &run.metrics;
+            prop_assert_eq!(run.files, files.len());
+            prop_assert_eq!(m.spans, sum(|s| s.spans));
+            prop_assert_eq!(m.words, sum(|s| s.words));
+            prop_assert_eq!(m.counts.words, sum(|s| s.counts.words));
+            prop_assert_eq!(m.counts.sentences, sum(|s| s.counts.sentences));
+            prop_assert_eq!(m.counts.syllables, sum(|s| s.counts.syllables));
+            prop_assert_eq!(m.counts.complex_words, sum(|s| s.counts.complex_words));
+            prop_assert_eq!(
+                m.nominalizations.nominalizations,
+                sum(|s| s.nominalizations.nominalizations)
+            );
+            prop_assert_eq!(m.nominalizations.words, sum(|s| s.nominalizations.words));
+            prop_assert_eq!(m.parsed_sentences, sum(|s| s.parsed_sentences));
+            Ok(())
+        }
+
+        /// P18 and P19: passives summed over the files that have them; the whole run's scores
+        /// and mean dependency distance from its summed counts and dependencies.
+        fn whole_run_law(run: &RunSummary<'_>, files: &[RunFile<'_>]) -> Result<(), TestCaseError> {
+            let m = &run.metrics;
+            let present: Vec<PassiveVoice> = files
+                .iter()
+                .filter_map(|f| f.summary.passive_voice)
+                .collect();
+            let passives = (!present.is_empty()).then(|| PassiveVoice {
+                passives: present.iter().map(|p| p.passives).sum(),
+                sentences_with_passive: present.iter().map(|p| p.sentences_with_passive).sum(),
+            });
+            prop_assert_eq!(m.passive_voice, passives);
+            let counts: SurfaceCounts = files.iter().map(|f| f.summary.counts).sum();
+            prop_assert_eq!(m.readability, readability(counts));
+            let parsed: usize = files.iter().map(|f| f.summary.parsed_sentences).sum();
+            let mdd = if parsed == 0 {
+                Err(Absence::NoParse)
+            } else {
+                files
+                    .iter()
+                    .filter_map(|f| f.analysis.dependency_distance)
+                    .sum::<DependencyDistance>()
+                    .mean()
+                    .ok_or(Absence::NoContentDependency)
+            };
+            prop_assert_eq!(m.mean_dependency_distance, mdd);
+            Ok(())
+        }
+
+        /// P20 under `Worst`: each run value is the fold of the files' values, located with the
+        /// path of its file (the earlier file on a tie).
+        fn fold_law(run: &RunSummary<'_>, files: &[RunFile<'_>]) -> Result<(), TestCaseError> {
+            let got = nine(&run.metrics.worst_passages, &run.metrics.worst_sentences);
+            for (m, got) in got.iter().enumerate() {
+                let folded = files.iter().fold(None, |acc, f| {
+                    let w = nine(&f.summary.worst_passages, &f.summary.worst_sentences);
+                    let tagged = found(&w[m]).map(|(v, at)| Worst {
+                        value: v.rank,
+                        unit: (v, at.map(|span| RunSpan { path: f.path, span })),
+                    });
+                    worse(harder_of(m), acc, tagged)
+                });
+                prop_assert_eq!(found(got), folded.map(|w| w.unit), "{}", METRIC_NAMES[m]);
+            }
+            Ok(())
+        }
+
+        /// P20 under both aggregates: a located passage value lies at a passage of its file, a
+        /// sentence value at a sentence of its file.
+        fn unit_law(run: &RunSummary<'_>, files: &[RunFile<'_>]) -> Result<(), TestCaseError> {
+            let got = nine(&run.metrics.worst_passages, &run.metrics.worst_sentences);
+            for (m, got) in got.iter().enumerate() {
+                let Some((_, Some(at))) = found(got) else {
+                    continue;
+                };
+                let file = files.iter().find(|f| f.path == at.path);
+                let holds = file.is_some_and(|f| {
+                    if m < 4 {
+                        f.units.passages.iter().any(|(s, _)| *s == at.span)
+                    } else {
+                        f.units.sentences.contains(&at.span)
+                    }
+                });
+                prop_assert!(
+                    holds,
+                    "{}: {:?} is no unit of its file",
+                    METRIC_NAMES[m],
+                    at
+                );
+            }
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a run of 0..=4 files and an aggregate
+            /// When the run is summarized
+            /// Then there is a run summary exactly from two files on; it holds the file count, the
+            /// files' summed counts, passives and whole-run values from the sums, and its
+            /// aggregate (P16-P19)
+            #[test]
+            fn a_run_sums_its_files(run in any_run(), a in aggregate()) {
+                let measured = measured(&run, a)?;
+                let files = run_files(&run, &measured);
+                let got = summarize_run(&files, a);
+                prop_assert_eq!(got.is_none(), run.len() < 2);
+                if let Some(r) = got {
+                    prop_assert_eq!(r.metrics.aggregate, a);
+                    sums_law(&r, &files)?;
+                    whole_run_law(&r, &files)?;
+                }
+            }
+
+            /// Given a run of 0..=4 files and an aggregate
+            /// When the run is summarized
+            /// Then under `Worst` each value is the fold of the files' values with its file's
+            /// path, and under both aggregates each located value lies at a unit of its file (P20)
+            #[test]
+            fn a_runs_values_are_located_with_their_files_path(run in any_run(), a in aggregate()) {
+                let measured = measured(&run, a)?;
+                let files = run_files(&run, &measured);
+                if let Some(r) = summarize_run(&files, a) {
+                    if a == Aggregate::Worst {
+                        fold_law(&r, &files)?;
+                    }
+                    unit_law(&r, &files)?;
+                }
+            }
+        }
+
+        fn line_column(p: Position) -> (usize, usize) {
+            (p.line(), p.column())
+        }
+
+        fn fixture_run() -> Run {
+            [
+                ("long.md", include_str!("../tests/fixtures/long.md")),
+                ("passages.md", include_str!("../tests/fixtures/passages.md")),
+            ]
+            .map(|(path, source)| {
+                (
+                    path.to_owned(),
+                    source.to_owned(),
+                    analyze(source, SourceFormat::Markdown, &THRESHOLDS),
+                )
+            })
+            .to_vec()
+        }
+
+        /// Given `long.md` and `passages.md` as one run
+        /// When it is summarized under `Worst`
+        /// Then it has 2 files, 7 spans, 164 words, 18 sentences, 250 syllables, 20 complex words,
+        /// the scores of those counts, 10 nominalizations of 164 words, no parse; FKGL lies at
+        /// passages.md 3:82-11:20 and sentence length 30 at long.md 3:20 (W8)
+        #[test]
+        fn the_run_of_two_fixtures_sums_and_locates() {
+            let run = fixture_run();
+            let measured = measured(&run, Aggregate::Worst).unwrap();
+            let r = summarize_run(&run_files(&run, &measured), Aggregate::Worst).unwrap();
+            let m = r.metrics;
+            assert_eq!((r.files, m.spans, m.words), (2, 7, 164));
+            let c = m.counts;
+            assert_eq!(
+                (c.words, c.sentences, c.syllables, c.complex_words),
+                (164, 18, 250, 20)
+            );
+            let scores = m.readability.map(|x| {
+                [
+                    x.flesch_reading_ease,
+                    x.flesch_kincaid_grade,
+                    x.gunning_fog,
+                    x.average_sentence_length,
+                ]
+                .map(|v| format!("{v:.2}"))
+            });
+            assert_eq!(
+                scores,
+                Some(["68.62", "5.95", "8.52", "9.11"].map(str::to_owned))
+            );
+            assert_eq!(
+                m.nominalizations,
+                NominalizationCount {
+                    nominalizations: 10,
+                    words: 164
+                }
+            );
+            assert_eq!(m.mean_dependency_distance, Err(Absence::NoParse));
+            assert_eq!((m.passive_voice, m.parsed_sentences), (None, 0));
+            let MetricWorst::Found { at: Some(fkgl), .. } = m.worst_passages.flesch_kincaid_grade
+            else {
+                panic!("{:?}", m.worst_passages.flesch_kincaid_grade);
+            };
+            assert_eq!(
+                (
+                    fkgl.path,
+                    line_column(fkgl.span.start),
+                    line_column(fkgl.span.end)
+                ),
+                ("passages.md", (3, 82), (11, 20))
+            );
+            let MetricWorst::Found {
+                value: 30,
+                at: Some(length),
+            } = m.worst_sentences.sentence_length
+            else {
+                panic!("{:?}", m.worst_sentences.sentence_length);
+            };
+            assert_eq!(
+                (length.path, line_column(length.span.start)),
+                ("long.md", (3, 20))
+            );
+        }
+
+        /// A paragraph of one sentence per length, sentence `k` the first `k` words of "We ran to
+        /// the old red barn and then sat down there".
+        fn sentences_of_lengths(lengths: std::ops::RangeInclusive<usize>) -> String {
+            let words: Vec<&str> = "We ran to the old red barn and then sat down there"
+                .split(' ')
+                .collect();
+            let sentences: Vec<String> = lengths
+                .map(|k| format!("{}.", words[..k].join(" ")))
+                .collect();
+            sentences.join(" ") + "\n"
+        }
+
+        /// Given two files of sentence lengths 1..=6 and 7..=12
+        /// When the run is summarized under `P90`
+        /// Then its sentence length is 11 (rank 11 of the 12 pooled lengths) at the second file's
+        /// 11-word sentence (1:139); the worse of the two files' own p90s would be 12 (W8b,
+        /// audit 030)
+        #[test]
+        fn a_runs_p90_pools_its_files_units() {
+            let run: Run = [("a.md", 1..=6), ("b.md", 7..=12)]
+                .map(|(path, lengths)| {
+                    let source = sentences_of_lengths(lengths);
+                    let f = analyze(&source, SourceFormat::Markdown, &THRESHOLDS);
+                    (path.to_owned(), source, f)
+                })
+                .to_vec();
+            let lengths: Vec<Vec<usize>> = run
+                .iter()
+                .map(|(_, _, f)| f.sentences.iter().map(|s| s.counts.words).collect())
+                .collect();
+            assert_eq!(lengths, [vec![1, 2, 3, 4, 5, 6], vec![7, 8, 9, 10, 11, 12]]);
+            let measured = measured(&run, Aggregate::P90).unwrap();
+            let r = summarize_run(&run_files(&run, &measured), Aggregate::P90).unwrap();
+            let MetricWorst::Found {
+                value,
+                at: Some(at),
+            } = r.metrics.worst_sentences.sentence_length
+            else {
+                panic!("{:?}", r.metrics.worst_sentences.sentence_length);
+            };
+            assert_eq!(
+                (value, at.path, line_column(at.span.start)),
+                (11, "b.md", (1, 139))
+            );
+            let b = measured[1].0.worst_sentences.sentence_length;
+            assert!(matches!(b, MetricWorst::Found { value: 12, .. }), "{b:?}");
         }
     }
 

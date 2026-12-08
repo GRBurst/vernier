@@ -6,11 +6,14 @@ use std::ops::Range;
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax};
+use crate::analysis::{
+    Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax, Thresholds, analyze,
+};
 use crate::dependency::{Parse, Parser, Token};
 use crate::nominalization::NominalizationCount;
 use crate::passive::Passive;
 use crate::position::LineIndex;
+use crate::prose::SourceFormat;
 use crate::readability::{Readability, SurfaceCounts, readability};
 use crate::summary::{FileSummary, PassiveVoice, Span};
 use crate::syntax::{CenterEmbedding, DependencyDistance, SyntacticMetrics};
@@ -428,6 +431,34 @@ pub(crate) fn any_file_analysis() -> impl Strategy<Value = FileAnalysis> {
         prop::collection::vec(sentence_draw(), 0..=12),
     )
         .prop_map(|(mode, knobs, draws)| file_from(mode, knobs, &draws))
+}
+
+/// A run of 0..=4 files as `(path, source, analysis)`, paths `f0.md`, `f1.md`, …: in half the
+/// runs synthetic analyses with `source_for`'s sources, in the other half Markdown documents
+/// analyzed without a parser.
+pub(crate) fn any_run() -> impl Strategy<Value = Vec<(String, String, FileAnalysis)>> {
+    const THRESHOLDS: Thresholds = Thresholds {
+        max_sentence_len: 25,
+        max_mdd: 3.0,
+        max_tree_depth: 5,
+        max_clauses: 2,
+    };
+    let synthetic = any_file_analysis().prop_map(|f| (source_for(&f), f));
+    let document = markdown_document().prop_map(|d| {
+        let f = analyze(&d, SourceFormat::Markdown, &THRESHOLDS);
+        (d, f)
+    });
+    prop_oneof![
+        prop::collection::vec(synthetic, 0..=4),
+        prop::collection::vec(document, 0..=4),
+    ]
+    .prop_map(|files| {
+        files
+            .into_iter()
+            .enumerate()
+            .map(|(i, (source, f))| (format!("f{i}.md"), source, f))
+            .collect()
+    })
 }
 
 /// A source for a synthetic analysis: `a` up to its last sentence's end, so every offset of its
