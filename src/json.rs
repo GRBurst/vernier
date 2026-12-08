@@ -7,7 +7,7 @@ use crate::diagnostic::{CODE, Diagnostic, FlagMessage, TITLE};
 use crate::nominalization::NominalizationCount;
 use crate::position::Position;
 use crate::readability::Readability;
-use crate::summary::{FileSummary, Span};
+use crate::summary::{FileSummary, Span, Summary};
 use crate::worst::{Aggregate, MetricWorst};
 
 /// The version of the document's schema.
@@ -45,7 +45,7 @@ struct Document<'a> {
 #[derive(Serialize)]
 struct FileJson<'a> {
     path: &'a str,
-    metrics: MetricsJson,
+    metrics: MetricsJson<FileStartJson>,
     diagnostics: Vec<DiagnosticJson<'a>>,
 }
 
@@ -53,38 +53,40 @@ impl<'a> FileJson<'a> {
     fn of(report: &'a FileReport<'a>) -> Self {
         Self {
             path: &report.path,
-            metrics: MetricsJson::of(report.summary),
+            metrics: MetricsJson::of(report.summary, WholeJson::File),
             diagnostics: report.diagnostics.iter().map(DiagnosticJson::of).collect(),
         }
     }
 }
 
-/// A file's metrics, each under its key (Definitions, *File metrics*).
+/// A file's metrics, each under its key (Definitions, *File metrics*); `S` is how a unit's
+/// start is written.
 #[derive(Serialize)]
-struct MetricsJson {
+struct MetricsJson<S> {
     prose_spans: usize,
     words: usize,
     sentences: usize,
     syllables: usize,
     complex_words: usize,
-    flesch_reading_ease: PassageMetricJson,
-    flesch_kincaid_grade: PassageMetricJson,
-    gunning_fog: PassageMetricJson,
-    sentence_length: SentenceMetricJson<usize>,
-    mean_dependency_distance: SentenceMetricJson<f64>,
-    tree_depth: ParseOnlyMetricJson,
-    subordinate_clauses: ParseOnlyMetricJson,
-    center_embedding: ParseOnlyMetricJson,
-    nominalization_ratio: PassageMetricJson,
+    flesch_reading_ease: PassageMetricJson<S>,
+    flesch_kincaid_grade: PassageMetricJson<S>,
+    gunning_fog: PassageMetricJson<S>,
+    sentence_length: SentenceMetricJson<S, usize>,
+    mean_dependency_distance: SentenceMetricJson<S, f64>,
+    tree_depth: ParseOnlyMetricJson<S>,
+    subordinate_clauses: ParseOnlyMetricJson<S>,
+    center_embedding: ParseOnlyMetricJson<S>,
+    nominalization_ratio: PassageMetricJson<S>,
     nominalizations: usize,
     passives: Option<usize>,
     sentences_with_passive: Option<usize>,
     parsed_sentences: usize,
 }
 
-impl MetricsJson {
-    fn of(s: &FileSummary) -> Self {
-        let score = |pick: fn(&Readability) -> f64| s.readability.as_ref().map(pick);
+impl<S> MetricsJson<S> {
+    /// `whole` names the whole-file (or whole-run) value's key.
+    fn of<L: Place<Start = S>>(s: &Summary<L>, whole: fn(Option<f64>) -> WholeJson) -> Self {
+        let score = |pick: fn(&Readability) -> f64| whole(s.readability.as_ref().map(pick));
         let (p, w, a) = (&s.worst_passages, &s.worst_sentences, s.aggregate);
         Self {
             prose_spans: s.spans,
@@ -120,7 +122,7 @@ impl MetricsJson {
                 a,
                 &w.mean_dependency_distance,
                 0.0,
-                s.mean_dependency_distance.ok(),
+                whole(s.mean_dependency_distance.ok()),
             ),
             tree_depth: ParseOnlyMetricJson::of(a, &w.tree_depth),
             subordinate_clauses: ParseOnlyMetricJson::of(a, &w.subordinate_clauses),
@@ -129,7 +131,7 @@ impl MetricsJson {
                 a,
                 &p.nominalization_ratio,
                 NominalizationCount::ratio,
-                s.nominalizations.ratio(),
+                whole(s.nominalizations.ratio()),
             ),
             nominalizations: s.nominalizations.nominalizations,
             passives: s.passive_voice.map(|v| v.passives),
@@ -157,13 +159,47 @@ impl<W> ValueJson<W> {
     }
 }
 
+/// The whole-file value under its key.
+#[derive(Serialize)]
+enum WholeJson {
+    #[serde(rename = "whole_file")]
+    File(Option<f64>),
+}
+
+/// A file's unit's start: its line and column.
+#[derive(Serialize)]
+struct FileStartJson {
+    line: Option<usize>,
+    column: Option<usize>,
+}
+
+/// How a unit's location is written: its start and its end.
+trait Place: Copy {
+    type Start: Serialize;
+    fn start(at: Option<Self>) -> Self::Start;
+    fn end(at: Option<Self>) -> Option<Position>;
+}
+
+impl Place for Span {
+    type Start = FileStartJson;
+    fn start(at: Option<Self>) -> FileStartJson {
+        FileStartJson {
+            line: at.map(|a| a.start.line()),
+            column: at.map(|a| a.start.column()),
+        }
+    }
+    fn end(at: Option<Self>) -> Option<Position> {
+        at.map(|a| a.end)
+    }
+}
+
 /// A worst value as written: its value (`zero` without a candidate, `None` when absent) and its
 /// unit's span.
-fn worst_and_span<T, W>(
-    worst: &MetricWorst<T, Span>,
+fn worst_and_span<T, W, L: Copy>(
+    worst: &MetricWorst<T, L>,
     value: impl Fn(&T) -> Option<W>,
     zero: W,
-) -> (Option<W>, Option<Span>) {
+) -> (Option<W>, Option<L>) {
     match worst {
         MetricWorst::Absent(_) => (None, None),
         MetricWorst::NoCandidate => (Some(zero), None),
@@ -174,31 +210,32 @@ fn worst_and_span<T, W>(
 /// A passage metric: its worst (or p90) value, that passage's start and end, the whole-file
 /// value.
 #[derive(Serialize)]
-struct PassageMetricJson {
+struct PassageMetricJson<S> {
     #[serde(flatten)]
     value: ValueJson<f64>,
-    line: Option<usize>,
-    column: Option<usize>,
+    #[serde(flatten)]
+    start: S,
     end_line: Option<usize>,
     end_column: Option<usize>,
-    whole_file: Option<f64>,
+    #[serde(flatten)]
+    whole: WholeJson,
 }
 
-impl PassageMetricJson {
-    fn of<T>(
+impl<S> PassageMetricJson<S> {
+    fn of<T, L: Place<Start = S>>(
         aggregate: Aggregate,
-        worst: &MetricWorst<T, Span>,
+        worst: &MetricWorst<T, L>,
         value: impl Fn(&T) -> Option<f64>,
-        whole_file: Option<f64>,
+        whole: WholeJson,
     ) -> Self {
         let (worst, at) = worst_and_span(worst, value, 0.0);
+        let end = L::end(at);
         Self {
             value: ValueJson::of(aggregate, worst),
-            line: at.map(|a| a.start.line()),
-            column: at.map(|a| a.start.column()),
-            end_line: at.map(|a| a.end.line()),
-            end_column: at.map(|a| a.end.column()),
-            whole_file,
+            start: L::start(at),
+            end_line: end.map(|e| e.line()),
+            end_column: end.map(|e| e.column()),
+            whole,
         }
     }
 }
@@ -206,30 +243,30 @@ impl PassageMetricJson {
 /// A sentence metric with a whole-file value: its worst (or p90) value, that sentence's start, the
 /// whole-file value.
 #[derive(Serialize)]
-struct SentenceMetricJson<W> {
+struct SentenceMetricJson<S, W> {
     #[serde(flatten)]
     value: ValueJson<W>,
-    line: Option<usize>,
-    column: Option<usize>,
-    whole_file: Option<f64>,
+    #[serde(flatten)]
+    start: S,
+    #[serde(flatten)]
+    whole: WholeJson,
 }
 
-impl<W: Copy> SentenceMetricJson<W> {
+impl<S, W: Copy> SentenceMetricJson<S, W> {
     // why: sentence length and MDD never lack a candidate (P13, P15: no sentences or no content
     // dependency is an absence); `MetricWorst` can still say so, and then reads `zero` as every
     // metric without a candidate does.
-    fn of(
+    fn of<L: Place<Start = S>>(
         aggregate: Aggregate,
-        worst: &MetricWorst<W, Span>,
+        worst: &MetricWorst<W, L>,
         zero: W,
-        whole_file: Option<f64>,
+        whole: WholeJson,
     ) -> Self {
         let (worst, at) = worst_and_span(worst, |x| Some(*x), zero);
         Self {
             value: ValueJson::of(aggregate, worst),
-            line: at.map(|a| a.start.line()),
-            column: at.map(|a| a.start.column()),
-            whole_file,
+            start: L::start(at),
+            whole,
         }
     }
 }
@@ -237,20 +274,19 @@ impl<W: Copy> SentenceMetricJson<W> {
 /// A sentence metric without a whole-file value: tree depth, subordinate clauses and
 /// center-embedding.
 #[derive(Serialize)]
-struct ParseOnlyMetricJson {
+struct ParseOnlyMetricJson<S> {
     #[serde(flatten)]
     value: ValueJson<usize>,
-    line: Option<usize>,
-    column: Option<usize>,
+    #[serde(flatten)]
+    start: S,
 }
 
-impl ParseOnlyMetricJson {
-    fn of(aggregate: Aggregate, worst: &MetricWorst<usize, Span>) -> Self {
+impl<S> ParseOnlyMetricJson<S> {
+    fn of<L: Place<Start = S>>(aggregate: Aggregate, worst: &MetricWorst<usize, L>) -> Self {
         let (worst, at) = worst_and_span(worst, |x| Some(*x), 0);
         Self {
             value: ValueJson::of(aggregate, worst),
-            line: at.map(|a| a.start.line()),
-            column: at.map(|a| a.start.column()),
+            start: L::start(at),
         }
     }
 }
