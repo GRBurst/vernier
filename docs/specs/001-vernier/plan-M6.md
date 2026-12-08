@@ -181,13 +181,13 @@ For a plant run, move `proptest-regressions/` aside first (a failing run writes 
 
 | # | Task | Plant | Must fail (input) | Seen |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | T1 | no coverage passage | P3 on `[100,1]` (sentence 1 in none); W1 passages.md (4 ≠ 5 bounds) | [ ] |
-| 2 | T1 | coverage passage added even when a sliding one ends at `n` | P2, P5 on `[50,50]` (`[0..2, 0..2]`) | [ ] |
-| 3 | T1 | coverage passage starts at 0 | P2 on `[100,100,1]` (`0..3`: 101 words without its first sentence) | [ ] |
-| 4 | T1 | sliding passages need more than 100 (`held <= 100` keeps extending) | P1 on `[50,50,1]` (`0..3` holds 100 without its last); generator's `Just(50)` reaches it | [ ] |
-| 5 | T1 | a file under 100 words gets no passage | P4 on `[99]` | [ ] |
-| 6 | T1 | a start whose suffix holds < 100 still yields `start..n` | P1 on `[100,1]` (extra `1..2` of 1 word) | [ ] |
-| 7 | T1 | `passages` sums `sentences[r.start..r.end−1]` | P6 on any document ≥ 100 words | [ ] |
+| 1 | T1 | no coverage passage | P3 on `[100,1]` (sentence 1 in none); W1 passages.md (4 ≠ 5 bounds) | [x] 3/3: P2, P3, W1 |
+| 2 | T1 | coverage passage added even when a sliding one ends at `n` | P2, P5 on `[50,50]` (`[0..2, 0..2]`) | [x] 3/3: P2, P5, W1 |
+| 3 | T1 | coverage passage starts at 0 | P2 on `[100,100,1]` (`0..3`: 101 words without its first sentence) | [x] 3/3: P1, P5, W1 (P2 not: the mutant's passage is not read as coverage) |
+| 4 | T1 | sliding passages need more than 100 (`held <= 100` keeps extending) | P1 on `[50,50,1]` (`0..3` holds 100 without its last); generator's `Just(50)` reaches it | [x] 3/3: P1, W1 |
+| 5 | T1 | a file under 100 words gets no passage | P4 on `[99]` | [x] 3/3: P3, P4, W1 |
+| 6 | T1 | a start whose suffix holds < 100 still yields `start..n` | P1 on `[100,1]` (extra `1..2` of 1 word) | [x] 3/3: P1, W1 |
+| 7 | T1 | `passages` sums `sentences[r.start..r.end−1]` | P6 on any document ≥ 100 words | [x] 3/3: P6 |
 | 8 | T2 | `worse` keeps the second on a tie | P8, P9 on `[(1,a),(1,b)]` | [ ] |
 | 9 | T2 | `Harder::Lower` compares as `Higher` | P8 with `Lower` on `[(1.0,a),(0.5,b)]` | [ ] |
 | 10 | T2 | `worse(None, Some(y))` returns `None` | P7 identity | [ ] |
@@ -359,7 +359,7 @@ One task = one scenario = one commit (`git -c commit.gpgsign=false commit`, D13;
 | ID | Scenario | Files | RED (must fail first) | GREEN | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | T0 | plan | this plan | — (docs) | plan committed alone | done |
-| T1 | passages (c1) | `src/passage.rs`, `src/lib.rs`, `src/testing.rs` | P1–P5 and W1 against `passage_bounds → vec![]`; then P6 against `passages → vec![]`; plants 1–7 | `passage_bounds` (`sliding`, `with_coverage`), `Passage`, `passages`; `testing::markdown_document` (B1: P6 needs it) | todo |
+| T1 | passages (c1) | `src/passage.rs`, `src/lib.rs`, `src/testing.rs` | P1–P5 and W1 against `passage_bounds → vec![]`; then P6 against `passages → vec![]`; plants 1–7 | `passage_bounds` (`sliding`, `with_coverage`), `Passage`, `passages`; `testing::markdown_document` (B1: P6 needs it) | done |
 | T2 | the worst fold (c3) | `src/worst.rs`, `src/lib.rs` | P7–P9 against `worst → None`; plants 8–10 | `Harder`, `Worst`, `worse`, `worst` | todo |
 | T3 | passage worst values (c4, c5, c2 for the ratio) | `src/worst.rs`, `src/analysis.rs`, `tests/fixtures/passages.md` | P10–P13 (passage half), W2, W3 against `passage_worsts` returning every metric `Absent(NoSentences)`; plants 11–14. `absences_display_their_labels` gains the two new reasons (added assertions only) | `Absence::{NoSentences, NoWords}`, `MetricWorst`, `PassageWorsts`, `passage_worsts`; the fixture, the delta's text byte for byte, each line ending in `\n` | todo |
 | T4 | sentence worst values (c2, c5) | `src/worst.rs`, `src/testing.rs` | P13 (clauses), P14–P17, W4 against `sentence_worsts` returning every metric `Absent(NoParse)`; plants 15–20 | `SentenceWorsts`, `sentence_worsts`; `testing::{any_file_analysis, FixtureParser}` (`FixtureParser` = a table of `(text, tokens)`, as in analysis's tests) | todo |

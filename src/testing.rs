@@ -229,3 +229,36 @@ fn tree_from(order: &[usize], draws: &[Draw]) -> Vec<Token> {
         })
         .collect()
 }
+
+/// A Markdown document: 0..=8 paragraphs, some `- ` list items and some hard-wrapped, of
+/// 1..=4 sentences of 1..=30 words each, from a pool with non-ASCII words (`Café`, `漢字`) and
+/// inline markup (`**bold**`); half the documents draw from a pool with nominalizations
+/// (`implementation`, `deliberation`), half from one without.
+pub(crate) fn markdown_document() -> impl Strategy<Value = String> {
+    const PLAIN: [&str; 8] = [
+        "the", "cat", "Café", "漢字", "**bold**", "ran", "quickly", "x2",
+    ];
+    const NOMINAL: [&str; 3] = ["implementation", "deliberation", "decisions"];
+    any::<bool>().prop_flat_map(|with_nominalizations| {
+        let mut pool = PLAIN.to_vec();
+        if with_nominalizations {
+            pool.extend(NOMINAL);
+        }
+        let opener = prop::sample::select(vec!["The", "We", "Café", "A"]);
+        let sentence = (
+            opener,
+            prop::collection::vec(prop::sample::select(pool), 0..=29),
+        )
+            .prop_map(|(opener, rest)| format!("{}.", [vec![opener], rest].concat().join(" ")));
+        let paragraph = (
+            prop::collection::vec(sentence, 1..=4),
+            any::<bool>(),
+            any::<bool>(),
+        )
+            .prop_map(|(sentences, is_item, is_wrapped)| {
+                let text = sentences.join(if is_wrapped { "\n" } else { " " });
+                if is_item { format!("- {text}") } else { text }
+            });
+        prop::collection::vec(paragraph, 0..=8).prop_map(|paragraphs| paragraphs.join("\n\n"))
+    })
+}

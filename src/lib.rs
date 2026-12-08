@@ -13,6 +13,7 @@ pub mod json;
 pub mod mst;
 pub mod nominalization;
 pub mod onnx;
+pub mod passage;
 pub mod passive;
 pub mod position;
 pub mod prose;
