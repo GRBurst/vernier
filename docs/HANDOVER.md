@@ -2,6 +2,7 @@
 
 ## 1. Preconditions verified
 
+- 2026-12-08, after delta 001's fold-back (d915215) and its docs commit: `just verify` printed `✓ all gates green` with 378 tests (300 lib unit, 11 bin, 51 cli, 1 examples, 5 model, 9 onnx, 1 positions); `just spec-check docs/specs/001-vernier/spec.md` printed `spec-check: 1 file(s), 0 error(s)`. `VERNIER_TEST_MODEL=$PWD/.sdd/m3b-spike/models/rbeg-onnx cargo test -q --release --test model`: 5 passed. Every fenced output of the folded spec (M6 criteria 9 and 10, M7 criteria 8, 9 and 10, the passages.md fixture block, the intro example run on a file whose line 42 is the example sentence) equals the binary's output byte for byte (scratch `.sdd/d001-fold/verify.py`, `check-fold.py`).
 - 2026-12-08, after delta 001 M7 (8d630ba..8f4a762, then the close-out commit): `just verify` printed `✓ all gates green` with 376 tests (300 lib unit, 11 bin, 49 cli, 1 examples, 5 model, 9 onnx, 1 positions); the 5 model-backed tests print `skipped: VERNIER_TEST_MODEL is not set` without a model. `VERNIER_TEST_MODEL=$PWD/.sdd/m3b-spike/models/rbeg-onnx cargo test -q --test model`: 5 passed in T15 (2026-12-08, the intro example's run date) and again in T16. Every M7 plant in `plan-M7.md` (1–53 and 19b) was seen red, then reverted; generator-reached plants 3/3 (audit 011).
 - 2026-12-08, after delta 001 M6 and its review follow-ups (cf7444a, then the close-out commit): `just verify` printed `✓ all gates green` with 325 tests (262 lib unit, 11 bin, 37 cli, 1 examples, 4 model, 9 onnx, 1 positions); the 4 model-backed tests print `skipped: VERNIER_TEST_MODEL is not set` without a model. `VERNIER_TEST_MODEL=$PWD/.sdd/m3b-spike/models/rbeg-onnx cargo test --release --test model`: 4 passed (M6 T11 and T12; the M6 review ran it again). Every M6 plant in `plan-M6.md` (1–40 and 1′) was seen red, then reverted; generator-reached plants 3/3 (audit 011) except plant 25, 2/3 on P20 and 3/3 on its witness W6.
 - 2026-09-27, `export CARGO_HOME=$DEVENV_STATE/cargo` (audit 002): `just verify` printed `✓ all gates green`, with 231 tests (194 lib unit, 3 bin, 24 cli, 1 examples, 6 onnx, 2 model, 1 positions) after M3b; the 3 model-backed tests print `skipped: VERNIER_TEST_MODEL is not set` without a model.
@@ -81,6 +82,7 @@
   - Changed tests, as the delta's change (A2): the multi-file `analyze` tests (T10) and call shapes (T2–T6, T12), listed per task in `plan-M7.md` *Turned-red tests*.
   - Deviations (`plan-M7.md` *As built*): plant 21 moved to T9 and plants 19, 20 rewritten (audit 030); two test-helper refactor commits (1253cda, 99ea82e).
   - By hand (the plan's coverage gap, debug build, no model): `analyze README.md docs/specs/001-vernier/spec.md` puts the run's worst FRE, FKGL, Fog and sentence length at `docs/specs/001-vernier/spec.md:213:3` (the 142-word sentence) and the worst ratio at `spec.md:47:3`; with `--aggregate p90` FRE 19.76 at `spec.md:58:3`, FKGL 24.20 at `spec.md:59:3`, Fog 26.57 and sentence length 64 at `spec.md:205:165`, ratio `0.039 (5 of 127 words)` at `README.md:4:1` (the status line). `check README.md docs/specs/001-vernier/spec.md` (exit 1) ends with `README.md: worst sentence length 49 at 4:752 (max 25)`, `docs/specs/001-vernier/spec.md: worst sentence length 142 at 213:3 (max 25)`, `run: worst sentence length 142 at docs/specs/001-vernier/spec.md:213:3 (max 25)`. With the model (release build, `--model-path .sdd/m3b-spike/models/rbeg-onnx`, 811 s, ~1 GB RSS; BACKLOG 6) the same check flags 98 sentences, spec.md's line names all five rules, and the run line reads `run: worst sentence length 142 at docs/specs/001-vernier/spec.md:213:3 (max 25); worst mean dependency distance 5.01 at docs/specs/001-vernier/spec.md:195:3 (max 3.00); worst tree depth 11 at docs/specs/001-vernier/spec.md:37:3 (max 5); worst subordinate clauses 9 at docs/specs/001-vernier/spec.md:195:3 (max 2); worst center-embedding 59 at docs/specs/001-vernier/spec.md:78:5`. Colour not checked: the sandbox has no PTY (`script` fails).
+- **Delta 001 folded back into `spec.md`** (d915215, `(spec-delta)`; the delta's `**Status:**` is `FOLDED`, nothing else of it changed): the Scope bullet, the six Definitions entries (*Passage*, *Unit and candidates of a metric*, *Worst unit and 90th percentile of a metric*, *File metrics*, *Run metrics*) in place of the old *File metrics*, the intro example (with `check`'s file line; the sentence after it reads "This is the verbatim output of this command (2026-12-08), run on …", T15's model run), the Provenance entry (approved 2026-12-08), seven Non-Goals, M5 criteria 3 and 5 as "Superseded by M6 criterion 7." and "…8." (M5 stays fully ticked, its numbering kept), the references in M5 criterion 1 and M3a criterion 3, and M6 and M7 appended with their ticks and Status IMPLEMENTED. Docs commit: README status line, BACKLOG 11 (resolved) and 13, audit 032 (the mock fold had passed spec-check with the intro block twice; the real fold was compared with the delta line by line). `gates.md` is untouched: a fold-back is no gate. References that still read "delta 001 M7 criterion N" or "M6 criterion N" in `src/`, `tests/` and the plans stay true: the criteria keep their numbers in `spec.md`, and the delta file stays.
 - The git history was rebased on 2026-09-27 09:14, outside the agent, and rewritten again during M5. The content is identical (`git range-diff` shows `=`), and the hashes changed. The hashes above are the current ones.
 - A changed M1 test: `check … --max-sentence-len 10` on sample.md now exits 1 (sample.md has a 13-word sentence). The old test passes 30, and a new test asserts the flag at 10.
 
@@ -113,6 +115,7 @@ cargo run -q -- check --format json tests/fixtures/long.md   # {"schema_version"
 cargo run -q --release -- check --format compact --model-path .sdd/m3b-spike/models/rbeg-onnx tests/fixtures/sample.md
 # tests/fixtures/sample.md:7:1: CognitiveOverload: CenterEmbedding: subject "proposal" separated from verb "caused" by 8 words
 VERNIER_TEST_MODEL=$PWD/.sdd/m3b-spike/models/rbeg-onnx cargo test --release --test model
+just spec-check docs/specs/001-vernier/spec.md                 # spec-check: 1 file(s), 0 error(s)
 cargo run -q -- analyze --aggregate p90 tests/fixtures/passages.md     # header `p90`; sentence length 11 at 3:82
 cargo run -q -- analyze tests/fixtures/long.md tests/fixtures/passages.md
 # … both tables, then
@@ -136,7 +139,7 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
   - the GitHub Actions example in a real repository (installs from `github.com/GRBurst/vernier`);
   - skim the miss list in `measurements/syllables.md`;
   - run `vernier check` on one of your own Markdown files and skim the flagged positions. `check README.md docs/specs/001-vernier/spec.md` flags 28 sentences; they looked right on a spot check.
-- BACKLOG 11, delta 001 (`history/delta-001-document-worst-case.md`, APPROVED 2026-12-08): M6 and M7 IMPLEMENTED; the fold-back into `spec.md` is next. The fold-back writes the intro sentence after the example as "This is the verbatim output of this command (2026-12-08), run on …" (2026-12-08 is T15's model run of `the_spec_intro_example_is_vernier_s_output`; D3 kept the approved delta's sentence untouched, review B1).
+- BACKLOG 11 is resolved: delta 001 (`history/delta-001-document-worst-case.md`) is FOLDED into `spec.md` (d915215); M6 and M7 are IMPLEMENTED there.
 - Delta 001, owed to the user:
   - Confirm the three conditions of `gates.md` *Delta 001 — Spec-Approval*. If any is overruled, it becomes a later delta. The conditions:
     1. FRE, FKGL, Fog and the ratio use ~100-word passages, not sentences.
@@ -145,7 +148,7 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
   - The pass-5 repairs (bcfaec2) are unreviewed.
   - Comprehension is owed for spec 001 and for the delta; `gates.md` has no *Delta 001 — Comprehension* block.
   - BACKLOG 14: restart the review pass count after a Clarification rewrite.
-- User review of M6 and M7 → `DONE`. By hand: `cargo run -q -- analyze README.md docs/specs/001-vernier/spec.md` (and with `--aggregate p90`), and read whether each `at` points at prose you find hard; `cargo run -q -- check README.md docs/specs/001-vernier/spec.md` on a real terminal, with and without `NO_COLOR=1`: only the diagnostics are coloured, the file and run lines are plain.
+- User review of M6 and M7 → `DONE` (with M1–M5 above, every milestone of spec 001). By hand: `cargo run -q -- analyze README.md docs/specs/001-vernier/spec.md` (and with `--aggregate p90`), and read whether each `at` points at prose you find hard; `cargo run -q -- check README.md docs/specs/001-vernier/spec.md` on a real terminal, with and without `NO_COLOR=1`: only the diagnostics are coloured, the file and run lines are plain.
 - Proposed gate (audit 028): a pre-commit check that fails a commit staging more than 5 files without a split marker. Not added; the user decides.
 - M4 candidate stoplist additions (see above); decide on real prose, not by guess.
 - `just spec-check <file>` on a non-spec file (plan, audit) fails its title rule; the hook's default run checks specs only. Expected, not friction.
@@ -157,14 +160,19 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
 
 ## Next action
 
-1. A fresh-context review of M7's diff (8d630ba..HEAD) against the delta's M7 criteria, as M6 had.
-2. Fold delta 001 back into `spec.md`, following the delta's *Fold-back instructions*; the intro sentence reads "This is the verbatim output of this command (2026-12-08), run on …" (T15's run date). `just spec-check` cannot check a delta (BACKLOG 13): spec-check a mock fold-back under `.sdd/` first.
-3. Still owed: the user's confirmation of the three Spec-Approval conditions and Comprehension (see Open tasks), and the user's by-hand review of M1–M6 → `DONE`.
+Nothing is queued for the agent: delta 001's M7 review (accepted, audit 031) and its fold-back (d915215) are done. A bare "continue" means: ask the user for the confirmations that are owed, which only they can give:
+
+1. The three Spec-Approval conditions of `gates.md` *Delta 001 — Spec-Approval* (passages of ~100 words as the unit; passive voice as the file count "in N of M sentences"; `--aggregate worst|p90` without `mean`, with a position for the p90 row). If one is overruled, it becomes a later delta to the folded `spec.md`.
+2. Comprehension for spec 001 and for delta 001 (the questions are in `gates.md`; the expected answers in `.sdd/gates/comprehension-answers.md`, kept from the user until they answer).
+3. The by-hand review of M1–M7 → `DONE` (the by-hand lists are under Open tasks).
+
+After that: BACKLOG 12 (per-sentence output) only when the user asks; BACKLOG 13 and 14 at the next delta or PROCESS change.
 
 Measurement corpus for delta 001: `git worktree add --detach .sdd/d001-corpus ecabef0` (exists now), programs in `measurements/document-worst-case/`, built copy in `.sdd/d001-spike/` (run with `VERNIER_CORPUS=$PWD/../d001-corpus`).
 
 ## Known-bad approaches
 
+- Trusting `just spec-check` on a mock fold-back: it passed a fold with a block twice; compare the fold with the delta line by line and re-run the fenced outputs (audit 032).
 - Scratch files in `/tmp` inside the agent sandbox; use `.sdd/` (audit 001).
 - Cargo with the default `CARGO_HOME` (audit 002).
 - Signed commits from the agent sandbox (D13).
