@@ -403,7 +403,7 @@ fn print_document<W: Write, E: Write>(
             diagnostics: &r.diagnostics,
         })
         .collect();
-    match json::document(&files) {
+    match json::document(Aggregate::Worst, &files) {
         Ok(document) => writeln!(out, "{document}").map(|()| FileOutcome::Clean),
         Err(cause) => {
             say(
