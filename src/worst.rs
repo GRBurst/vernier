@@ -396,6 +396,16 @@ mod tests {
             Ok(())
         }
 
+        /// Markdown documents of fewer than 100 words with a sentence; about four in five
+        /// documents are filtered out, which counts against proptest's local limit (65536), not
+        /// against `prop_assume!`'s global one (1024), which they exceeded (audit 026).
+        fn short_documents() -> impl Strategy<Value = String> {
+            markdown_document().prop_filter("fewer than 100 words, a sentence", |d| {
+                let file = analyzed(d);
+                file.totals.words < PASSAGE_WORDS && !file.sentences.is_empty()
+            })
+        }
+
         proptest! {
             /// Given a Markdown document and its analysis
             /// When its worst passage scores and ratio are taken
@@ -415,9 +425,8 @@ mod tests {
             /// When its worst passage scores and ratio are taken
             /// Then they are the whole file's, at its sentences' source range (P11)
             #[test]
-            fn a_file_under_100_words_is_its_own_worst_passage(d in markdown_document()) {
+            fn a_file_under_100_words_is_its_own_worst_passage(d in short_documents()) {
                 let file = analyzed(&d);
-                prop_assume!(file.totals.words < PASSAGE_WORDS && !file.sentences.is_empty());
                 let whole = file.sentences[0].source_range.start..file.sentences[file.sentences.len() - 1].source_range.end;
                 for (name, pick, _, got) in scores(&file) {
                     let expected = file.readability.map(|r| pick(&r));
