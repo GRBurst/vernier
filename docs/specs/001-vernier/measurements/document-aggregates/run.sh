@@ -45,6 +45,7 @@ python3 scripts/sentences.py          # out/sentences.md
 BOOT=300 python3 scripts/floor_ci.py  # out/floor-ci.md
 python3 scripts/windows_loc.py        # out/windows-loc.md
 python3 scripts/window_shape.py       # out/window-shape.md
+python3 scripts/coverage.py           # out/coverage.md (delta 001's coverage passage)
 
 # 4. Parsed subset: 300 random CLEAR excerpts (about 1.5 h at 0.55 sentences/s); needs ORT_DYLIB_PATH
 python3 - <<'PY'
