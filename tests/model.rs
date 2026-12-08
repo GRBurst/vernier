@@ -62,8 +62,8 @@ fn check_reports_the_examples_center_embedding() {
 
 /// Given `sample.md` and the model
 /// When `vernier analyze --format json` runs on it
-/// Then the file's mean dependency distance and passive count are numbers, not `null`
-/// (M3b criterion 3)
+/// Then the file's mean dependency distance, its worst and whole-file value, and passive count
+/// are numbers, not `null` (M3b criterion 3, in M6 criterion 7's shape)
 #[test]
 fn analyze_json_fills_the_parse_metrics() {
     let Some(model) = model() else { return };
@@ -77,7 +77,9 @@ fn analyze_json_fills_the_parse_metrics() {
     );
     let document: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
     let metrics = &document["files"][0]["metrics"];
-    assert!(metrics["mean_dependency_distance"].is_number(), "{stdout}");
+    let mdd = &metrics["mean_dependency_distance"];
+    assert!(mdd["whole_file"].is_number(), "{stdout}");
+    assert!(mdd["worst"].is_number(), "{stdout}");
     assert!(metrics["passives"].is_u64(), "{stdout}");
 }
 

@@ -821,14 +821,15 @@ fn json(args: &[&str], files: &[&Path]) -> (Option<i32>, serde_json::Value) {
 
 /// Given the long-sentence file and the sample file
 /// When `vernier check --format json` runs on both
-/// Then stdout is one document listing both files in order, the long sentence's diagnostic at
-/// the position compact prints, the sample without diagnostics, and it exits 1
+/// Then stdout is one document (schema_version 2) listing both files in order, the long
+/// sentence's diagnostic at the position compact prints, the sample without diagnostics, and it
+/// exits 1
 #[test]
 fn json_is_one_document_for_all_files() {
     let (long, sample) = (fixture("long.md"), fixture("sample.md"));
     let (code, value) = json(&["check", "--format", "json"], &[&long, &sample]);
     assert_eq!(code, Some(1));
-    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["schema_version"], 2);
     let files = value["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     assert_eq!(files[0]["path"], long.display().to_string());
@@ -842,6 +843,27 @@ fn json_is_one_document_for_all_files() {
         serde_json::Value::Array(Vec::new())
     );
     assert_eq!(files[1]["metrics"]["sentences"], 4);
+}
+
+/// Given `tests/fixtures/long.md` (one passage, from 3:1 to 5:22)
+/// When `vernier analyze --format json` runs on it
+/// Then its FKGL is the delta's illustration, worst and whole file 6.122702702702707 from 3:1 to
+/// 5:22 (M6 criterion 7)
+#[test]
+fn analyze_json_prints_the_long_fixtures_fkgl_object() {
+    let (code, value) = json(&["analyze", "--format", "json"], &[&fixture("long.md")]);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        value["files"][0]["metrics"]["flesch_kincaid_grade"],
+        serde_json::json!({
+            "worst": 6.122702702702707,
+            "line": 3,
+            "column": 1,
+            "end_line": 5,
+            "end_column": 22,
+            "whole_file": 6.122702702702707
+        })
+    );
 }
 
 /// Given the long-sentence file, the sample file and a missing file

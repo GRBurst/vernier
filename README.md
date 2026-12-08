@@ -7,7 +7,7 @@ Status: spec 001 is a draft. M1 (prose extraction) and M2 (sentences, syllables,
 vernier analyze README.md                  # per file: M1 line + a table (metric, worst, at, whole file); exit 0
 vernier check README.md                    # warning[CognitiveOverload] per flagged sentence; exit 1 if any; 2 (wins) if a file is unreadable, the model cannot load, a sentence cannot be parsed or stdout cannot be written
 vernier check --format compact README.md   # path:line:col: CognitiveOverload: LongSentence: …
-vernier check --format json README.md      # one JSON document, schema_version 1
+vernier check --format json README.md      # one JSON document, schema_version 2
 ```
 
 With a parser model (see the license section below):

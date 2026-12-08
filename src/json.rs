@@ -1,15 +1,17 @@
-//! The JSON document (spec 001 M5): `schema_version` 1, each readable file's path, metrics and
-//! diagnostics. The output types exist only for this document, so the schema is this file.
+//! The JSON document (spec 001 M5, M6): `schema_version` 2, each reported file's path, metrics
+//! and diagnostics. The output types exist only for this document, so the schema is this file.
 
 use serde::Serialize;
 
 use crate::diagnostic::{CODE, Diagnostic, FlagMessage, TITLE};
+use crate::nominalization::NominalizationCount;
 use crate::position::Position;
 use crate::readability::Readability;
-use crate::summary::FileSummary;
+use crate::summary::{FileSummary, Span};
+use crate::worst::MetricWorst;
 
 /// The version of the document's schema.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// One readable file: its path as printed, its summary and its diagnostics.
 #[derive(Debug, Clone)]
@@ -51,6 +53,7 @@ impl<'a> FileJson<'a> {
     }
 }
 
+/// A file's metrics, each under its key (Definitions, *File metrics*).
 #[derive(Serialize)]
 struct MetricsJson {
     prose_spans: usize,
@@ -58,33 +61,151 @@ struct MetricsJson {
     sentences: usize,
     syllables: usize,
     complex_words: usize,
-    flesch_reading_ease: Option<f64>,
-    flesch_kincaid_grade: Option<f64>,
-    gunning_fog: Option<f64>,
-    average_sentence_length: Option<f64>,
-    mean_dependency_distance: Option<f64>,
+    flesch_reading_ease: PassageMetricJson,
+    flesch_kincaid_grade: PassageMetricJson,
+    gunning_fog: PassageMetricJson,
+    sentence_length: SentenceMetricJson<usize>,
+    mean_dependency_distance: SentenceMetricJson<f64>,
+    tree_depth: ParseOnlyMetricJson,
+    subordinate_clauses: ParseOnlyMetricJson,
+    center_embedding: ParseOnlyMetricJson,
+    nominalization_ratio: PassageMetricJson,
     nominalizations: usize,
-    nominalization_ratio: Option<f64>,
     passives: Option<usize>,
+    sentences_with_passive: Option<usize>,
+    parsed_sentences: usize,
 }
 
 impl MetricsJson {
     fn of(s: &FileSummary) -> Self {
         let score = |pick: fn(&Readability) -> f64| s.readability.as_ref().map(pick);
+        let (p, w) = (&s.worst_passages, &s.worst_sentences);
         Self {
             prose_spans: s.spans,
             words: s.words,
             sentences: s.counts.sentences,
             syllables: s.counts.syllables,
             complex_words: s.counts.complex_words,
-            flesch_reading_ease: score(|r| r.flesch_reading_ease),
-            flesch_kincaid_grade: score(|r| r.flesch_kincaid_grade),
-            gunning_fog: score(|r| r.gunning_fog),
-            average_sentence_length: score(|r| r.average_sentence_length),
-            mean_dependency_distance: s.mean_dependency_distance.ok(),
+            flesch_reading_ease: PassageMetricJson::of(
+                &p.flesch_reading_ease,
+                |x| Some(*x),
+                score(|r| r.flesch_reading_ease),
+            ),
+            flesch_kincaid_grade: PassageMetricJson::of(
+                &p.flesch_kincaid_grade,
+                |x| Some(*x),
+                score(|r| r.flesch_kincaid_grade),
+            ),
+            gunning_fog: PassageMetricJson::of(
+                &p.gunning_fog,
+                |x| Some(*x),
+                score(|r| r.gunning_fog),
+            ),
+            sentence_length: SentenceMetricJson::of(
+                &w.sentence_length,
+                score(|r| r.average_sentence_length),
+            ),
+            mean_dependency_distance: SentenceMetricJson::of(
+                &w.mean_dependency_distance,
+                s.mean_dependency_distance.ok(),
+            ),
+            tree_depth: ParseOnlyMetricJson::of(&w.tree_depth),
+            subordinate_clauses: ParseOnlyMetricJson::of(&w.subordinate_clauses),
+            center_embedding: ParseOnlyMetricJson::of(&w.center_embedding),
+            nominalization_ratio: PassageMetricJson::of(
+                &p.nominalization_ratio,
+                NominalizationCount::ratio,
+                s.nominalizations.ratio(),
+            ),
             nominalizations: s.nominalizations.nominalizations,
-            nominalization_ratio: s.nominalizations.ratio(),
             passives: s.passive_voice.map(|v| v.passives),
+            sentences_with_passive: s.passive_voice.map(|v| v.sentences_with_passive),
+            parsed_sentences: s.parsed_sentences,
+        }
+    }
+}
+
+/// A worst value as written: its value (`zero` without a candidate, `None` when absent) and its
+/// unit's span.
+fn worst_and_span<T, W>(
+    worst: &MetricWorst<T, Span>,
+    value: impl Fn(&T) -> Option<W>,
+    zero: W,
+) -> (Option<W>, Option<Span>) {
+    match worst {
+        MetricWorst::Absent(_) => (None, None),
+        MetricWorst::NoCandidate => (Some(zero), None),
+        MetricWorst::Found { value: found, at } => (value(found), *at),
+    }
+}
+
+/// A passage metric: its worst value, the worst passage's start and end, the whole-file value.
+#[derive(Serialize)]
+struct PassageMetricJson {
+    worst: Option<f64>,
+    line: Option<usize>,
+    column: Option<usize>,
+    end_line: Option<usize>,
+    end_column: Option<usize>,
+    whole_file: Option<f64>,
+}
+
+impl PassageMetricJson {
+    fn of<T>(
+        worst: &MetricWorst<T, Span>,
+        value: impl Fn(&T) -> Option<f64>,
+        whole_file: Option<f64>,
+    ) -> Self {
+        let (worst, at) = worst_and_span(worst, value, 0.0);
+        Self {
+            worst,
+            line: at.map(|a| a.start.line()),
+            column: at.map(|a| a.start.column()),
+            end_line: at.map(|a| a.end.line()),
+            end_column: at.map(|a| a.end.column()),
+            whole_file,
+        }
+    }
+}
+
+/// A sentence metric with a whole-file value: its worst value, the worst sentence's start, the
+/// whole-file value.
+#[derive(Serialize)]
+struct SentenceMetricJson<W> {
+    worst: Option<W>,
+    line: Option<usize>,
+    column: Option<usize>,
+    whole_file: Option<f64>,
+}
+
+impl<W: Copy + Default> SentenceMetricJson<W> {
+    fn of(worst: &MetricWorst<W, Span>, whole_file: Option<f64>) -> Self {
+        let (worst, at) = worst_and_span(worst, |x| Some(*x), W::default());
+        Self {
+            worst,
+            line: at.map(|a| a.start.line()),
+            column: at.map(|a| a.start.column()),
+            whole_file,
+        }
+    }
+}
+
+/// A sentence metric without a whole-file value: tree depth, subordinate clauses and
+/// center-embedding.
+#[derive(Serialize)]
+struct ParseOnlyMetricJson {
+    worst: Option<usize>,
+    line: Option<usize>,
+    column: Option<usize>,
+}
+
+impl ParseOnlyMetricJson {
+    fn of(worst: &MetricWorst<usize, Span>) -> Self {
+        let (worst, at) = worst_and_span(worst, |x| Some(*x), 0);
+        Self {
+            worst,
+            line: at.map(|a| a.start.line()),
+            column: at.map(|a| a.start.column()),
         }
     }
 }
@@ -140,9 +261,14 @@ mod tests {
     use crate::analysis::{Thresholds, analyze};
     use crate::diagnostic::diagnostics;
     use crate::prose::SourceFormat;
-    use crate::summary::summarize;
+    use crate::summary::{Span, summarize};
+    use crate::testing::{
+        EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT, ProjectedRoots,
+        any_file_summary, markdown_document, tokens_from_conllu,
+    };
+    use crate::worst::MetricWorst;
     use proptest::prelude::*;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     const THRESHOLDS: Thresholds = Thresholds {
         max_sentence_len: 25,
@@ -166,9 +292,9 @@ mod tests {
 
     /// Given the long-sentence fixture and the sample fixture
     /// When their JSON document is written
-    /// Then it has schema_version 1, both files in order, the long sentence's diagnostic at line 3,
+    /// Then it has schema_version 2, both files in order, the long sentence's diagnostic at line 3,
     /// column 20 with its code, severity, title and flag, no diagnostic for the sample, and null for
-    /// the parse-only metrics
+    /// the parse-only metrics (M6 criterion 7)
     #[test]
     fn documents_the_fixtures() {
         let long = include_str!("../tests/fixtures/long.md");
@@ -187,20 +313,25 @@ mod tests {
                 diagnostics: &sample_found,
             },
         ]);
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
         assert_eq!(value["files"][0]["path"], "long.md");
         assert_eq!(value["files"][1]["path"], "sample.md");
         assert_the_long_sentence(&value["files"][0]["diagnostics"][0]);
         assert_eq!(value["files"][1]["diagnostics"], Value::Array(Vec::new()));
         let metrics = &value["files"][1]["metrics"];
         assert_eq!(metrics["sentences"], 4);
-        assert_eq!(metrics["mean_dependency_distance"], Value::Null);
+        assert_eq!(metrics["mean_dependency_distance"]["worst"], Value::Null);
+        assert_eq!(
+            metrics["mean_dependency_distance"]["whole_file"],
+            Value::Null
+        );
         assert_eq!(metrics["passives"], Value::Null);
     }
 
     /// Given the PASSIVE sentence and a parser that finds every sentence too long for the model
     /// When the JSON document of its summary with that parse is written
-    /// Then no sentence was parsed, so `passives` is null, not 0 (M4)
+    /// Then no sentence was parsed, so `passives` and `sentences_with_passive` are null, not 0,
+    /// and `parsed_sentences` is 0 (M4, M6 criterion 7)
     #[test]
     fn passives_are_null_when_every_sentence_is_too_long() {
         let source = crate::testing::PASSIVE_TEXT;
@@ -217,7 +348,10 @@ mod tests {
             summary: &summary,
             diagnostics: &[],
         }]);
-        assert_eq!(value["files"][0]["metrics"]["passives"], Value::Null);
+        let metrics = &value["files"][0]["metrics"];
+        assert_eq!(metrics["passives"], Value::Null);
+        assert_eq!(metrics["sentences_with_passive"], Value::Null);
+        assert_eq!(metrics["parsed_sentences"], 0);
     }
 
     /// The long fixture's diagnostic: at 3:20, with code, severity, title and its flag.
@@ -261,9 +395,9 @@ mod tests {
     proptest! {
         /// Given generated documents and a sentence-length limit
         /// When their JSON document is written
-        /// Then every file's metrics are its summary's fields (null exactly when absent), every
-        /// diagnostic's line, column, end line and end column are its start and end positions,
-        /// and its flags are its flags' names, messages and advice, in order
+        /// Then every file's metrics are its summary's (P22), every diagnostic's line, column,
+        /// end line and end column are its start and end positions, and its flags are its flags'
+        /// names, messages and advice, in order
         #[test]
         fn the_document_carries_the_summaries_and_positions(
             sources in prop::collection::vec(document_source(), 1..3),
@@ -277,22 +411,12 @@ mod tests {
                 .map(|(i, (summary, found))| FileReport { path: format!("f{i}.md"), summary, diagnostics: found })
                 .collect();
             let value = parsed(&reports);
-            prop_assert_eq!(&value["schema_version"], &Value::from(SCHEMA_VERSION));
+            prop_assert_eq!(&value["schema_version"], &Value::from(2));
             prop_assert_eq!(value["files"].as_array().map(Vec::len), Some(reports.len()));
             for (file, report) in value["files"].as_array().unwrap().iter().zip(&reports) {
                 let (m, s) = (&file["metrics"], report.summary);
                 prop_assert_eq!(&file["path"], &Value::from(report.path.as_str()));
-                prop_assert_eq!(&m["prose_spans"], &Value::from(s.spans));
-                prop_assert_eq!(&m["words"], &Value::from(s.words));
-                prop_assert_eq!(&m["sentences"], &Value::from(s.counts.sentences));
-                prop_assert_eq!(&m["syllables"], &Value::from(s.counts.syllables));
-                prop_assert_eq!(&m["complex_words"], &Value::from(s.counts.complex_words));
-                prop_assert_eq!(&m["flesch_reading_ease"], &number_or_null(s.readability.map(|r| r.flesch_reading_ease)));
-                prop_assert_eq!(&m["gunning_fog"], &number_or_null(s.readability.map(|r| r.gunning_fog)));
-                prop_assert_eq!(&m["nominalizations"], &Value::from(s.nominalizations.nominalizations));
-                prop_assert_eq!(&m["nominalization_ratio"], &number_or_null(s.nominalizations.ratio()));
-                prop_assert_eq!(&m["mean_dependency_distance"], &number_or_null(s.mean_dependency_distance.ok()));
-                prop_assert_eq!(&m["passives"], &s.passive_voice.map(|v| v.passives).map_or(Value::Null, Value::from));
+                metrics_law(m, s)?;
                 let listed = file["diagnostics"].as_array().unwrap();
                 prop_assert_eq!(listed.len(), report.diagnostics.len());
                 for (d, expected) in listed.iter().zip(report.diagnostics) {
@@ -311,5 +435,295 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The keys of `metrics`, in the order of *File metrics*.
+    const KEYS: [&str; 18] = [
+        "prose_spans",
+        "words",
+        "sentences",
+        "syllables",
+        "complex_words",
+        "flesch_reading_ease",
+        "flesch_kincaid_grade",
+        "gunning_fog",
+        "sentence_length",
+        "mean_dependency_distance",
+        "tree_depth",
+        "subordinate_clauses",
+        "center_embedding",
+        "nominalization_ratio",
+        "nominalizations",
+        "passives",
+        "sentences_with_passive",
+        "parsed_sentences",
+    ];
+
+    fn sorted_keys(object: &Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = object
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// A worst value's `worst` (written by `value`, `zero` without a candidate, null when absent)
+    /// and its unit's span.
+    fn worst_of<T>(
+        worst: &MetricWorst<T, Span>,
+        value: impl Fn(&T) -> Value,
+        zero: Value,
+    ) -> (Value, Option<Span>) {
+        match worst {
+            MetricWorst::Absent(_) => (Value::Null, None),
+            MetricWorst::NoCandidate => (zero, None),
+            MetricWorst::Found { value: found, at } => (value(found), *at),
+        }
+    }
+
+    fn passage_metric<T>(
+        worst: &MetricWorst<T, Span>,
+        value: impl Fn(&T) -> Value,
+        whole_file: Option<f64>,
+    ) -> Value {
+        let (worst, at) = worst_of(worst, value, Value::from(0.0));
+        json!({
+            "worst": worst,
+            "line": at.map(|a| a.start.line()),
+            "column": at.map(|a| a.start.column()),
+            "end_line": at.map(|a| a.end.line()),
+            "end_column": at.map(|a| a.end.column()),
+            "whole_file": whole_file,
+        })
+    }
+
+    fn sentence_metric<T>(
+        worst: &MetricWorst<T, Span>,
+        value: impl Fn(&T) -> Value,
+        zero: Value,
+        whole_file: Option<f64>,
+    ) -> Value {
+        let (worst, at) = worst_of(worst, value, zero);
+        json!({
+            "worst": worst,
+            "line": at.map(|a| a.start.line()),
+            "column": at.map(|a| a.start.column()),
+            "whole_file": whole_file,
+        })
+    }
+
+    /// A sentence metric without a whole-file value: tree depth, clauses, center-embedding.
+    fn parse_only_metric(worst: &MetricWorst<usize, Span>) -> Value {
+        let (worst, at) = worst_of(worst, |n| Value::from(*n), Value::from(0u64));
+        json!({
+            "worst": worst,
+            "line": at.map(|a| a.start.line()),
+            "column": at.map(|a| a.start.column()),
+        })
+    }
+
+    /// `metrics` as P22 states it for the summary `s`.
+    fn expected_metrics(s: &FileSummary) -> Value {
+        let score = |pick: fn(&Readability) -> f64| s.readability.as_ref().map(pick);
+        let (p, w) = (&s.worst_passages, &s.worst_sentences);
+        let number = |x: &f64| Value::from(*x);
+        let count = |n: &usize| Value::from(*n);
+        let ratio = |n: &crate::nominalization::NominalizationCount| number_or_null(n.ratio());
+        json!({
+            "prose_spans": s.spans,
+            "words": s.words,
+            "sentences": s.counts.sentences,
+            "syllables": s.counts.syllables,
+            "complex_words": s.counts.complex_words,
+            "flesch_reading_ease": passage_metric(&p.flesch_reading_ease, number, score(|r| r.flesch_reading_ease)),
+            "flesch_kincaid_grade": passage_metric(&p.flesch_kincaid_grade, number, score(|r| r.flesch_kincaid_grade)),
+            "gunning_fog": passage_metric(&p.gunning_fog, number, score(|r| r.gunning_fog)),
+            "sentence_length": sentence_metric(&w.sentence_length, count, Value::from(0u64), score(|r| r.average_sentence_length)),
+            "mean_dependency_distance": sentence_metric(&w.mean_dependency_distance, number, Value::from(0.0), s.mean_dependency_distance.ok()),
+            "tree_depth": parse_only_metric(&w.tree_depth),
+            "subordinate_clauses": parse_only_metric(&w.subordinate_clauses),
+            "center_embedding": parse_only_metric(&w.center_embedding),
+            "nominalization_ratio": passage_metric(&p.nominalization_ratio, ratio, s.nominalizations.ratio()),
+            "nominalizations": s.nominalizations.nominalizations,
+            "passives": s.passive_voice.map(|v| v.passives),
+            "sentences_with_passive": s.passive_voice.map(|v| v.sentences_with_passive),
+            "parsed_sentences": s.parsed_sentences,
+        })
+    }
+
+    /// P22's metrics half: `m` holds the 18 keys, each as the summary `s` gives it.
+    fn metrics_law(m: &Value, s: &FileSummary) -> Result<(), TestCaseError> {
+        let mut keys = KEYS.to_vec();
+        keys.sort_unstable();
+        prop_assert_eq!(sorted_keys(m), keys);
+        prop_assert_eq!(m, &expected_metrics(s));
+        Ok(())
+    }
+
+    /// The document of one file `f.md` with `summary` and no diagnostic.
+    fn document_of(summary: &FileSummary) -> Value {
+        parsed(&[FileReport {
+            path: "f.md".to_owned(),
+            summary,
+            diagnostics: &[],
+        }])
+    }
+
+    proptest! {
+        /// Given summaries with every variant of every field
+        /// When their JSON document is written
+        /// Then it has schema_version 2 and each metric under its key in its shape: counts
+        /// (null exactly when absent), passage metrics with their unit's start and end, sentence
+        /// metrics with its start and, where there is one, the whole-file value (P22)
+        #[test]
+        fn metrics_hold_each_file_metric_in_its_shape(s in any_file_summary()) {
+            let value = document_of(&s);
+            prop_assert_eq!(&value["schema_version"], &Value::from(2));
+            metrics_law(&value["files"][0]["metrics"], &s)?;
+        }
+
+        /// Given generated Markdown documents and their summaries without a parse
+        /// When their JSON document is written
+        /// Then each metric is under its key in its shape, as the summary gives it (P22)
+        #[test]
+        fn a_documents_metrics_hold_its_summary(d in markdown_document()) {
+            let (summary, _) = measured(&d, &THRESHOLDS);
+            metrics_law(&document_of(&summary)["files"][0]["metrics"], &summary)?;
+        }
+    }
+
+    /// Given an empty file
+    /// When its JSON document is written
+    /// Then every key of `metrics` is there, each count 0, `passives` and
+    /// `sentences_with_passive` null, and each metric object's every key null (P23)
+    #[test]
+    fn the_empty_files_keys_are_all_there() {
+        let (summary, _) = measured("", &THRESHOLDS);
+        let passage = json!({"worst": null, "line": null, "column": null, "end_line": null, "end_column": null, "whole_file": null});
+        let sentence = json!({"worst": null, "line": null, "column": null, "whole_file": null});
+        let parse_only = json!({"worst": null, "line": null, "column": null});
+        assert_eq!(
+            document_of(&summary)["files"][0]["metrics"],
+            json!({
+                "prose_spans": 0, "words": 0, "sentences": 0, "syllables": 0, "complex_words": 0,
+                "flesch_reading_ease": passage, "flesch_kincaid_grade": passage, "gunning_fog": passage,
+                "sentence_length": sentence, "mean_dependency_distance": sentence,
+                "tree_depth": parse_only, "subordinate_clauses": parse_only, "center_embedding": parse_only,
+                "nominalization_ratio": passage, "nominalizations": 0,
+                "passives": null, "sentences_with_passive": null, "parsed_sentences": 0,
+            })
+        );
+    }
+
+    /// The `metrics` of `source` analyzed with `parser`.
+    // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+    #[allow(clippy::unwrap_used)]
+    fn parsed_metrics<P: crate::dependency::Parser>(source: &str, parser: &mut P) -> Value {
+        let file =
+            crate::analysis::analyze_parsed(source, SourceFormat::Markdown, &THRESHOLDS, parser)
+                .unwrap();
+        let summary = summarize(source, SourceFormat::Markdown, &file).unwrap();
+        document_of(&summary)["files"][0]["metrics"].clone()
+    }
+
+    /// Given `tests/fixtures/long.md` (37 words, one passage from 3:1 to 5:22)
+    /// When its JSON document is written
+    /// Then its FKGL is the delta's illustration: worst and whole file 6.122702702702707, from
+    /// 3:1 to 5:22, the number M2's score of the file's counts (W7)
+    #[test]
+    fn the_long_fixtures_fkgl_is_the_illustration() {
+        let (summary, _) = measured(include_str!("../tests/fixtures/long.md"), &THRESHOLDS);
+        let fkgl = summary.readability.unwrap().flesch_kincaid_grade;
+        assert_eq!(fkgl, 6.122702702702707);
+        assert_eq!(
+            document_of(&summary)["files"][0]["metrics"]["flesch_kincaid_grade"],
+            json!({"worst": fkgl, "line": 3, "column": 1, "end_line": 5, "end_column": 22, "whole_file": fkgl})
+        );
+    }
+
+    /// Given `tests/fixtures/passages.md`
+    /// When its JSON document is written
+    /// Then its worst ratio is the coverage passage's 10/107 from 3:82 to 11:59, beside the
+    /// whole file's 10/127, and its worst FKGL's passage ends at 11:20 (W7)
+    #[test]
+    fn the_passages_fixtures_worst_ratio_is_the_coverage_passages() {
+        let (summary, _) = measured(include_str!("../tests/fixtures/passages.md"), &THRESHOLDS);
+        let metrics = &document_of(&summary)["files"][0]["metrics"];
+        assert_eq!(
+            metrics["nominalization_ratio"],
+            json!({"worst": 10.0 / 107.0, "line": 3, "column": 82, "end_line": 11, "end_column": 59, "whole_file": 10.0 / 127.0})
+        );
+        let fkgl = &metrics["flesch_kincaid_grade"];
+        assert_eq!(
+            (&fkgl["end_line"], &fkgl["end_column"]),
+            (&json!(11), &json!(20))
+        );
+    }
+
+    /// Given `Go.` parsed into a lone root
+    /// When its JSON document is written
+    /// Then center-embedding has no candidate, so `worst` 0 without a position, and tree depth
+    /// is 0 at 1:1 (M6 criterion 7, W7)
+    #[test]
+    fn a_file_without_a_center_embedding_has_worst_0_and_no_position() {
+        let metrics = parsed_metrics("Go.\n", &mut ProjectedRoots);
+        assert_eq!(
+            metrics["center_embedding"],
+            json!({"worst": 0, "line": null, "column": null})
+        );
+        assert_eq!(
+            metrics["tree_depth"],
+            json!({"worst": 0, "line": 1, "column": 1})
+        );
+    }
+
+    /// Given `EXAMPLE_TEXT` parsed from `EXAMPLE_CONLLU`
+    /// When its JSON document is written
+    /// Then tree depth 4, subordinate clauses 1 and center-embedding 8, and MDD 32/12 as worst
+    /// and whole file, each at 1:1 (W7)
+    #[test]
+    fn the_example_sentences_syntax_is_at_1_1() {
+        let mut parser = FixtureParser(vec![(
+            EXAMPLE_TEXT.to_owned(),
+            tokens_from_conllu(EXAMPLE_CONLLU),
+        )]);
+        let metrics = parsed_metrics(EXAMPLE_TEXT, &mut parser);
+        for (key, worst) in [
+            ("tree_depth", 4),
+            ("subordinate_clauses", 1),
+            ("center_embedding", 8),
+        ] {
+            assert_eq!(
+                metrics[key],
+                json!({"worst": worst, "line": 1, "column": 1}),
+                "{key}"
+            );
+        }
+        let mdd = 32.0 / 12.0;
+        assert_eq!(
+            metrics["mean_dependency_distance"],
+            json!({"worst": mdd, "line": 1, "column": 1, "whole_file": mdd})
+        );
+    }
+
+    /// Given `PASSIVE_TEXT` parsed from `PASSIVE_CONLLU` (two passives in one sentence)
+    /// When its JSON document is written
+    /// Then `passives` 2, `sentences_with_passive` 1 and `parsed_sentences` 1 (W7)
+    #[test]
+    fn passive_voice_counts_its_constructions_and_sentences() {
+        let mut parser = FixtureParser(vec![(
+            PASSIVE_TEXT.to_owned(),
+            tokens_from_conllu(PASSIVE_CONLLU),
+        )]);
+        let metrics = parsed_metrics(PASSIVE_TEXT, &mut parser);
+        assert_eq!(
+            (
+                &metrics["passives"],
+                &metrics["sentences_with_passive"],
+                &metrics["parsed_sentences"]
+            ),
+            (&json!(2), &json!(1), &json!(1))
+        );
     }
 }
