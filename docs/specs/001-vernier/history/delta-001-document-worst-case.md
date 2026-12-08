@@ -1,7 +1,7 @@
 # Delta 001 — Report each file's worst passage or sentence as its document value
 
 **Target:** ../spec.md
-**Status:** APPROVED
+**Status:** FOLDED
 
 ## Why
 
