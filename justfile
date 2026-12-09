@@ -23,6 +23,10 @@ spec-check *args:
 spec-check-test:
     python3 -m unittest discover -s tools/spec-check
 
+# The commit-size hook's own tests (audit 028)
+commit-size-test:
+    python3 -m unittest discover -s tools/commit-size
+
 # All deterministic gates; run before claiming anything works
-verify: spec-check spec-check-test fmt-check lint test
+verify: spec-check spec-check-test commit-size-test fmt-check lint test
     @echo "✓ all gates green"

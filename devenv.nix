@@ -11,7 +11,7 @@
   packages = with pkgs; [
     git
     just
-    python3 # tools/spec-check (stdlib only)
+    python3 # tools/spec-check, tools/commit-size (stdlib only)
     onnxruntime # spec 001 M3b: loaded at run time by `ort` (load-dynamic), ADR 0001
   ];
 
@@ -35,6 +35,12 @@
           exit 1
         }
       ''}";
+      stages = ["commit-msg"];
+    };
+    commit-size = {
+      enable = true;
+      name = "commit stages at most 5 files or says why";
+      entry = "python3 tools/commit-size/commit_size.py";
       stages = ["commit-msg"];
     };
   };
