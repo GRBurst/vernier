@@ -677,6 +677,15 @@ mod tests {
         }
     }
 
+    /// Removes its file when dropped, so a failed assertion leaves no file behind.
+    struct RemoveOnDrop(PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// Given a file with sentences and an empty one, and a parser that finds every sentence too
     /// long for the model, or none
     /// When `analyze --sentences` runs on each
@@ -687,10 +696,12 @@ mod tests {
     #[allow(clippy::unwrap_used)]
     #[test]
     fn a_loaded_parser_adds_the_syntactic_columns() {
-        let empty = std::env::temp_dir().join(format!("vernier-empty-{}.md", std::process::id()));
-        std::fs::write(&empty, "").unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = RemoveOnDrop(dir.join(format!("vernier-empty-{}.md", std::process::id())));
+        std::fs::write(&empty.0, "").unwrap();
         let absent = "absent (too long for the model)";
-        for file in [fixture("sample.md"), empty.clone()] {
+        for file in [fixture("sample.md"), empty.0.clone()] {
             for (loaded, columns) in [
                 (true, SentenceColumns::WithSyntax),
                 (false, SentenceColumns::Surface),
@@ -723,7 +734,6 @@ mod tests {
                 }
             }
         }
-        std::fs::remove_file(&empty).unwrap();
     }
 
     /// Prose paragraphs of sentences of a few words, with a non-ASCII one.
