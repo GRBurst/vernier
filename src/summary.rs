@@ -6,8 +6,9 @@
 use std::ops::Range;
 use std::path::Path;
 
-use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax};
+use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Thresholds};
 use crate::block::Block;
+use crate::diagnostic::{FlagMessage, flag_messages};
 use crate::nominalization::NominalizationCount;
 use crate::passage::{Passage, passages};
 use crate::position::{LineIndex, Position, PositionError};
@@ -16,8 +17,8 @@ use crate::readability::{Readability, SurfaceCounts, readability};
 use crate::syntax::DependencyDistance;
 use crate::words::count_words;
 use crate::worst::{
-    Aggregate, MetricWorst, PassageWorsts, SentenceWorsts, passage_aggregates, passage_worsts,
-    sentence_aggregates, sentence_worsts,
+    Aggregate, MetricWorst, PassageWorsts, SentenceWorsts, deepest_embedding, passage_aggregates,
+    passage_worsts, sentence_aggregates, sentence_worsts,
 };
 
 /// How much prose one file (or a run of files) holds, and how readable it is; `L` locates a
@@ -256,6 +257,74 @@ pub fn locate_units(source: &str, file: &FileAnalysis) -> Result<LocatedUnits, P
         sentences,
         passages,
     })
+}
+
+/// One sentence's own values (Definitions, *Sentence values*; delta 002 M8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentenceRow {
+    /// Its first character and the position just past its last.
+    pub span: Span,
+    /// M2's counts of the sentence.
+    pub counts: SurfaceCounts,
+    /// M2's scores over the sentence's counts; `NoWords` never happens for a split sentence.
+    pub readability: Result<Readability, Absence>,
+    pub nominalizations: NominalizationCount,
+    /// The parse's values, or why the sentence has none.
+    pub syntax: Result<RowSyntax, Absence>,
+    /// The distinct names of its flags, in its diagnostic's order.
+    pub flags: Vec<&'static str>,
+}
+
+/// A parsed sentence's syntactic values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowSyntax {
+    pub mean_dependency_distance: Result<f64, Absence>,
+    pub tree_depth: usize,
+    pub subordinate_clauses: usize,
+    /// The deepest center-embedding's words between; `None` without one (`none`, JSON 0).
+    pub center_embedding: Option<usize>,
+    pub passives: usize,
+}
+
+/// A row per sentence of `file`; `located[i]` is where its `i`-th sentence lies
+/// (`LocatedUnits.sentences`).
+pub fn sentence_rows(
+    file: &FileAnalysis,
+    located: &[Span],
+    thresholds: &Thresholds,
+) -> Vec<SentenceRow> {
+    file.sentences
+        .iter()
+        .zip(located)
+        .map(|(sentence, span)| SentenceRow {
+            span: *span,
+            counts: sentence.counts,
+            readability: sentence.readability.ok_or(Absence::NoWords),
+            nominalizations: sentence.nominalizations,
+            syntax: sentence.syntax.parsed_or_absence().map(row_syntax),
+            flags: distinct_names(&flag_messages(sentence, thresholds)),
+        })
+        .collect()
+}
+
+fn row_syntax(syntax: &SentenceSyntax) -> RowSyntax {
+    RowSyntax {
+        mean_dependency_distance: syntax.mean_dependency_distance(),
+        tree_depth: syntax.metrics.depth,
+        subordinate_clauses: syntax.metrics.clauses,
+        center_embedding: deepest_embedding(syntax),
+        passives: syntax.passives.len(),
+    }
+}
+
+fn distinct_names(flags: &[FlagMessage]) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for flag in flags {
+        if !names.contains(&flag.name) {
+            names.push(flag.name);
+        }
+    }
+    names
 }
 
 /// The positions of `range`'s ends.
@@ -2254,6 +2323,392 @@ mod tests {
             fn any_number_of_columns_start_past_the_widest_cell_before_them(grid in any_grid()) {
                 layout_law(&grid)?;
             }
+        }
+    }
+
+    mod sentence_row_laws {
+        use super::*;
+        use crate::analysis::{
+            Absence, FileAnalysis, Syntax, Thresholds, analyze_parsed, syntactic_flags,
+        };
+        use crate::dependency::Parser;
+        use crate::diagnostic::diagnostics;
+        use crate::position::LineIndex;
+        use crate::syntax::CenterEmbedding;
+        use crate::testing::{
+            EXAMPLE_CONLLU, EXAMPLE_TEXT, EveryTooLong, FixtureParser, PASSIVE_CONLLU,
+            PASSIVE_TEXT, ProjectedRoots, any_file_analysis, any_thresholds, markdown_document,
+            source_for, tokens_from_conllu, with_flags,
+        };
+        use proptest::test_runner::TestCaseError;
+        use std::fmt::Debug;
+
+        const DEFAULTS: Thresholds = Thresholds {
+            max_sentence_len: 25,
+            max_mdd: 3.0,
+            max_tree_depth: 5,
+            max_clauses: 2,
+        };
+
+        /// One sentence: an opener, then 0 to 29 words (some with nominalizations), and a stop.
+        fn one_sentence() -> impl Strategy<Value = String> {
+            let opener = prop::sample::select(vec!["The", "We", "Café", "A"]);
+            let word = prop::sample::select(vec![
+                "the",
+                "cat",
+                "implementation",
+                "deliberation",
+                "quickly",
+                "x2",
+            ]);
+            (opener, prop::collection::vec(word, 0..=29))
+                .prop_map(|(opener, rest)| format!("{}.", [vec![opener], rest].concat().join(" ")))
+        }
+
+        // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+        #[allow(clippy::unwrap_used)]
+        fn rows_of(source: &str, file: &FileAnalysis, t: &Thresholds) -> Vec<SentenceRow> {
+            let units = locate_units(source, file).unwrap();
+            sentence_rows(file, &units.sentences, t)
+        }
+
+        // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+        #[allow(clippy::unwrap_used)]
+        fn summary_of(source: &str, file: &FileAnalysis, aggregate: Aggregate) -> FileSummary {
+            summarize(source, SourceFormat::Markdown, file, aggregate).unwrap()
+        }
+
+        // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+        #[allow(clippy::unwrap_used)]
+        fn parsed_with<P: Parser>(text: &str, parser: &mut P) -> FileAnalysis
+        where
+            P::Error: Debug,
+        {
+            analyze_parsed(text, SourceFormat::Markdown, &DEFAULTS, parser).unwrap()
+        }
+
+        fn example_parser() -> FixtureParser {
+            FixtureParser(vec![(
+                EXAMPLE_TEXT.to_owned(),
+                tokens_from_conllu(EXAMPLE_CONLLU),
+            )])
+        }
+
+        fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+            let mut seen: Vec<&str> = Vec::new();
+            for name in names {
+                if !seen.contains(&name) {
+                    seen.push(name);
+                }
+            }
+            seen
+        }
+
+        /// The flag law: the rows with flags are the diagnostics, in order, and each row's names
+        /// are its diagnostic's distinct names.
+        // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+        #[allow(clippy::unwrap_used)]
+        fn flags_are_the_diagnostics(
+            source: &str,
+            file: &FileAnalysis,
+            t: &Thresholds,
+            rows: &[SentenceRow],
+        ) -> Result<(), TestCaseError> {
+            let found = diagnostics(source, file, t).unwrap();
+            let flagged: Vec<&SentenceRow> = rows.iter().filter(|r| !r.flags.is_empty()).collect();
+            prop_assert_eq!(flagged.len(), found.len());
+            let index = LineIndex::new(source);
+            for (row, d) in flagged.iter().zip(&found) {
+                prop_assert_eq!(row.span.start, d.start);
+                prop_assert_eq!(row.span.end, index.position(d.source_range.end).unwrap());
+                let names = distinct(d.flags.iter().map(|f| f.name));
+                prop_assert_eq!(&row.flags, &names);
+            }
+            Ok(())
+        }
+
+        proptest! {
+            /// Given any Markdown document and any thresholds, analyzed without a parser
+            /// When its sentences are made into rows
+            /// Then there is a row per sentence, at its position, whose counts, scores and
+            /// nominalizations are the sentence's own and add up to the file's, whose syntax is
+            /// absent (no parse), and whose flags are its diagnostic's distinct names (M8 c5)
+            #[test]
+            fn rows_are_the_documents_sentences(d in markdown_document(), t in any_thresholds()) {
+                let f = crate::analysis::analyze(&d, SourceFormat::Markdown, &t);
+                let rows = rows_of(&d, &f, &t);
+                let s = summary_of(&d, &f, Aggregate::Worst);
+                let index = LineIndex::new(&d);
+                prop_assert_eq!(rows.len(), s.counts.sentences);
+                for (row, sentence) in rows.iter().zip(&f.sentences) {
+                    prop_assert_eq!(Ok(row.span.start), index.position(sentence.source_range.start));
+                    prop_assert_eq!(row.counts.sentences, 1);
+                    prop_assert_eq!(row.readability, readability(row.counts).ok_or(Absence::NoWords));
+                    prop_assert!(row.readability.is_ok());
+                    prop_assert_eq!(row.syntax, Err(Absence::NoParse));
+                }
+                if rows.is_empty() {
+                    prop_assert_eq!(s.readability, None);
+                } else {
+                    let words: usize = rows.iter().map(|r| r.counts.words).sum();
+                    let mean = words as f64 / rows.len() as f64;
+                    let whole = s.readability.map(|r| r.average_sentence_length);
+                    prop_assert!(whole.is_some_and(|w| (w - mean).abs() <= 1e-12));
+                }
+                let sum: SurfaceCounts = rows.iter().map(|r| r.counts).sum();
+                prop_assert_eq!(
+                    (sum.words, sum.syllables, sum.complex_words),
+                    (s.counts.words, s.counts.syllables, s.counts.complex_words)
+                );
+                let nominalizations = rows
+                    .iter()
+                    .fold(NominalizationCount::default(), |acc, r| acc + r.nominalizations);
+                prop_assert_eq!(nominalizations, s.nominalizations);
+                flags_are_the_diagnostics(&d, &f, &t, &rows)?;
+            }
+
+            /// Given a synthetic analysis (any parse mode) under any thresholds
+            /// When its sentences are made into rows
+            /// Then there is a row per sentence, its flags are its diagnostic's distinct names,
+            /// and its syntax is the sentence's parse values or the reason it has none (M8 c5)
+            #[test]
+            fn rows_flag_what_check_reports(f0 in any_file_analysis(), t in any_thresholds()) {
+                let f = with_flags(f0, &t);
+                let src = source_for(&f);
+                let rows = rows_of(&src, &f, &t);
+                prop_assert_eq!(rows.len(), f.sentences.len());
+                flags_are_the_diagnostics(&src, &f, &t, &rows)?;
+                for (row, sentence) in rows.iter().zip(&f.sentences) {
+                    match (&row.syntax, sentence.syntax.parsed_or_absence()) {
+                        (Err(a), Err(b)) => prop_assert_eq!(a, &b),
+                        (Ok(x), Ok(y)) => {
+                            prop_assert_eq!(x.tree_depth, y.metrics.depth);
+                            prop_assert_eq!(x.subordinate_clauses, y.metrics.clauses);
+                            prop_assert_eq!(x.passives, y.passives.len());
+                        }
+                        (got, expected) => {
+                            prop_assert!(false, "{:?} against {:?}", got, expected);
+                        }
+                    }
+                }
+            }
+
+            /// Given a synthetic analysis under default thresholds
+            /// When its sentences are made into rows
+            /// Then each sentence's `CenterEmbedding` flag is in its row exactly when its row
+            /// has a center-embedding value (also 0 words between), and a row reading none
+            /// never has it (M8 c5, N3)
+            #[test]
+            fn a_center_embedding_value_and_its_flag_go_together(f0 in any_file_analysis()) {
+                let f = with_flags(f0, &DEFAULTS);
+                let src = source_for(&f);
+                let rows = rows_of(&src, &f, &DEFAULTS);
+                for row in &rows {
+                    let flagged = row.flags.contains(&"CenterEmbedding");
+                    let valued = row.syntax.is_ok_and(|x| x.center_embedding.is_some());
+                    prop_assert_eq!(flagged, valued, "{:?}", row);
+                }
+            }
+        }
+
+        /// The values `values` of the rows against the file's worst for the metric: the highest
+        /// value, located at the first row holding it; the absence `none_is` when no row has one.
+        fn worst_law<T: PartialOrd + PartialEq + Copy + Debug>(
+            values: &[Option<T>],
+            rows: &[SentenceRow],
+            worst: MetricWorst<T, Span>,
+            none_is: MetricWorst<T, Span>,
+        ) -> Result<(), TestCaseError> {
+            let present: Vec<(usize, T)> = values
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| Some((i, (*v)?)))
+                .collect();
+            let Some(&(_, first)) = present.first() else {
+                prop_assert_eq!(worst, none_is);
+                return Ok(());
+            };
+            let highest = present
+                .iter()
+                .fold(first, |m, &(_, v)| if v > m { v } else { m });
+            let first_at = present
+                .iter()
+                .find(|&&(_, v)| v == highest)
+                .map(|&(i, _)| i);
+            let MetricWorst::Found { value, at } = worst else {
+                return Err(TestCaseError::fail(format!("{worst:?} for {values:?}")));
+            };
+            prop_assert_eq!(value, highest);
+            if let (Some(at), Some(i)) = (at, first_at) {
+                prop_assert_eq!(at, rows[i].span);
+            }
+            Ok(())
+        }
+
+        proptest! {
+            /// Given a synthetic analysis under default thresholds, aggregated as the worst
+            /// When its rows' sentence values are compared with the file's worst sentences
+            /// Then each worst value is the highest row value, at the first row holding it, and
+            /// where no row has a value the worst is absent for the reason the parse gives
+            /// (M8 c6)
+            #[test]
+            fn the_hardest_row_is_the_files_worst(f0 in any_file_analysis()) {
+                let f = with_flags(f0, &DEFAULTS);
+                let src = source_for(&f);
+                let rows = rows_of(&src, &f, &DEFAULTS);
+                let w = summary_of(&src, &f, Aggregate::Worst).worst_sentences;
+                let any_parsed = rows.iter().any(|r| r.syntax.is_ok());
+                let parsed = |pick: fn(&RowSyntax) -> Option<usize>| -> Vec<Option<usize>> {
+                    rows.iter().map(|r| r.syntax.ok().and_then(|x| pick(&x))).collect()
+                };
+                let lengths: Vec<Option<usize>> =
+                    rows.iter().map(|r| Some(r.counts.words)).collect();
+                let mdds: Vec<Option<f64>> = rows
+                    .iter()
+                    .map(|r| r.syntax.ok().and_then(|x| x.mean_dependency_distance.ok()))
+                    .collect();
+                let no_mdd = if any_parsed {
+                    MetricWorst::Absent(Absence::NoContentDependency)
+                } else {
+                    MetricWorst::Absent(Absence::NoParse)
+                };
+                let no_parse = MetricWorst::Absent(Absence::NoParse);
+                let no_embedding = if any_parsed { MetricWorst::NoCandidate } else { no_parse };
+                worst_law(&lengths, &rows, w.sentence_length, MetricWorst::Absent(Absence::NoSentences))?;
+                worst_law(&mdds, &rows, w.mean_dependency_distance, no_mdd)?;
+                worst_law(&parsed(|x| Some(x.tree_depth)), &rows, w.tree_depth, no_parse)?;
+                worst_law(&parsed(|x| Some(x.subordinate_clauses)), &rows, w.subordinate_clauses, no_parse)?;
+                worst_law(&parsed(|x| x.center_embedding), &rows, w.center_embedding, no_embedding)?;
+            }
+
+            /// Given a document of one sentence
+            /// When it is analyzed and its row is made
+            /// Then there is one row, and its scores and nominalization ratio are the file's, and
+            /// the worst passage's (M8 c6)
+            #[test]
+            fn one_sentence_is_its_files_scores(d in one_sentence()) {
+                let f = crate::analysis::analyze(&d, SourceFormat::Markdown, &DEFAULTS);
+                let rows = rows_of(&d, &f, &DEFAULTS);
+                let s = summary_of(&d, &f, Aggregate::Worst);
+                prop_assert_eq!(rows.len(), 1);
+                let row = &rows[0];
+                prop_assert_eq!(s.readability.ok_or(Absence::NoWords), row.readability);
+                let shown = |w: MetricWorst<f64, Span>| match w {
+                    MetricWorst::Found { value, .. } => Some(value),
+                    MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+                };
+                let r = row.readability.ok();
+                prop_assert_eq!(shown(s.worst_passages.flesch_reading_ease), r.map(|r| r.flesch_reading_ease));
+                prop_assert_eq!(shown(s.worst_passages.flesch_kincaid_grade), r.map(|r| r.flesch_kincaid_grade));
+                prop_assert_eq!(shown(s.worst_passages.gunning_fog), r.map(|r| r.gunning_fog));
+                prop_assert_eq!(row.nominalizations.ratio(), s.nominalizations.ratio());
+                let worst_ratio = match s.worst_passages.nominalization_ratio {
+                    MetricWorst::Found { value, .. } => value.ratio(),
+                    MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
+                };
+                prop_assert_eq!(row.nominalizations.ratio(), worst_ratio);
+            }
+        }
+
+        /// Given the example sentence parsed (13 words, center-embedding 8, depth 4, 1 clause)
+        /// When its row is made
+        /// Then the row holds the parse's values and flags `CenterEmbedding` (M8 c5, c9)
+        #[test]
+        fn the_examples_row_holds_its_parse_values() {
+            let f = parsed_with(EXAMPLE_TEXT, &mut example_parser());
+            let rows = rows_of(EXAMPLE_TEXT, &f, &DEFAULTS);
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.counts.words, 13);
+            let mdd = f.sentences[0]
+                .syntax
+                .parsed()
+                .map(|x| x.mean_dependency_distance());
+            let syntax = row.syntax.expect("parsed");
+            assert_eq!(Some(syntax.mean_dependency_distance), mdd);
+            assert_eq!(
+                syntax.mean_dependency_distance.map(|x| format!("{x:.2}")),
+                Ok("2.67".to_owned())
+            );
+            assert_eq!(
+                (
+                    syntax.tree_depth,
+                    syntax.subordinate_clauses,
+                    syntax.center_embedding,
+                    syntax.passives
+                ),
+                (4, 1, Some(8), 0)
+            );
+            assert_eq!(row.flags, vec!["CenterEmbedding"]);
+        }
+
+        /// Given a sentence with two center-embeddings, of 8 and then 9 words between
+        /// When its row is made
+        /// Then its center-embedding is 9 and its flag is named once (M8 c5, c6)
+        #[test]
+        fn the_deepest_of_two_embeddings_counts_and_the_flag_is_named_once() {
+            let mut f = parsed_with(EXAMPLE_TEXT, &mut example_parser());
+            if let Syntax::Parsed(x) = &mut f.sentences[0].syntax {
+                x.metrics.center_embeddings.push(CenterEmbedding {
+                    subject: "a".to_owned(),
+                    verb: "b".to_owned(),
+                    words_between: 9,
+                });
+                x.flags = syntactic_flags(&x.metrics, &DEFAULTS);
+            }
+            let rows = rows_of(EXAMPLE_TEXT, &f, &DEFAULTS);
+            assert_eq!(
+                rows[0].syntax.ok().map(|x| x.center_embedding),
+                Some(Some(9))
+            );
+            assert_eq!(rows[0].flags, vec!["CenterEmbedding"]);
+        }
+
+        /// Given two sentences
+        /// When they are parsed by no parser, one that finds every sentence too long, and one
+        /// whose trees have no content dependency
+        /// Then each row's syntax says so: no parse, too long for the model, or a parse without
+        /// content dependency or center-embedding (M8 c5)
+        #[test]
+        fn a_rows_syntax_says_why_it_has_no_values() {
+            let text = "The cat. A dog ran.";
+            let none = crate::analysis::analyze(text, SourceFormat::Markdown, &DEFAULTS);
+            let long = parsed_with(text, &mut EveryTooLong);
+            let flat = parsed_with(text, &mut ProjectedRoots);
+            let syntaxes = |f: &FileAnalysis| -> Vec<Result<RowSyntax, Absence>> {
+                rows_of(text, f, &DEFAULTS)
+                    .into_iter()
+                    .map(|r| r.syntax)
+                    .collect()
+            };
+            assert_eq!(syntaxes(&none), vec![Err(Absence::NoParse); 2]);
+            assert_eq!(syntaxes(&long), vec![Err(Absence::TooLongForTheModel); 2]);
+            let flat = syntaxes(&flat);
+            assert_eq!(flat.len(), 2);
+            for syntax in flat {
+                let x = syntax.expect("parsed");
+                assert_eq!(
+                    x.mean_dependency_distance,
+                    Err(Absence::NoContentDependency)
+                );
+                assert_eq!(x.center_embedding, None);
+            }
+        }
+
+        /// Given a sentence whose parse holds a passive construction
+        /// When its row is made
+        /// Then the row counts the sentence's passives (M8 c5)
+        #[test]
+        fn a_row_counts_its_sentences_passives() {
+            let mut parser = FixtureParser(vec![(
+                PASSIVE_TEXT.to_owned(),
+                tokens_from_conllu(PASSIVE_CONLLU),
+            )]);
+            let f = parsed_with(PASSIVE_TEXT, &mut parser);
+            let expected = f.sentences[0].syntax.parsed().map(|x| x.passives.len());
+            let rows = rows_of(PASSIVE_TEXT, &f, &DEFAULTS);
+            assert!(expected.is_some_and(|n| n > 0));
+            assert_eq!(rows[0].syntax.ok().map(|x| x.passives), expected);
         }
     }
 }

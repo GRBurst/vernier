@@ -303,7 +303,7 @@ pub fn sentence_aggregates<L: Clone>(
 }
 
 /// The most words between any of a parsed sentence's center-embedded subjects and verbs.
-fn deepest_embedding(syntax: &SentenceSyntax) -> Option<usize> {
+pub(crate) fn deepest_embedding(syntax: &SentenceSyntax) -> Option<usize> {
     syntax
         .metrics
         .center_embeddings
