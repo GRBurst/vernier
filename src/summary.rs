@@ -327,6 +327,88 @@ fn distinct_names(flags: &[FlagMessage]) -> Vec<&'static str> {
     names
 }
 
+/// Which columns a sentence table has: decided once per run from whether a parser was loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentenceColumns {
+    Surface,
+    WithSyntax,
+}
+
+const SURFACE_HEADERS: [&str; 6] = ["sentence", "words", "FRE", "FKGL", "Fog", "nominalizations"];
+const SYNTAX_HEADERS: [&str; 5] = ["MDD", "depth", "clauses", "center-embedding", "passives"];
+
+/// The sentence table's headers (M8 criterion 2).
+pub fn sentence_headers(columns: SentenceColumns) -> Vec<&'static str> {
+    let syntax: &[&str] = match columns {
+        SentenceColumns::Surface => &[],
+        SentenceColumns::WithSyntax => &SYNTAX_HEADERS,
+    };
+    [&SURFACE_HEADERS[..], syntax, &["flags"]].concat()
+}
+
+/// The header and one row per sentence, laid out as the file table (M8 criteria 2, 3).
+pub fn render_sentences(rows: &[SentenceRow], columns: SentenceColumns) -> String {
+    let header: Vec<String> = sentence_headers(columns)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let table: Vec<Vec<String>> = std::iter::once(header)
+        .chain(rows.iter().map(|row| sentence_cells(row, columns)))
+        .collect();
+    layout(&table).join("\n")
+}
+
+fn sentence_cells(row: &SentenceRow, columns: SentenceColumns) -> Vec<String> {
+    let syntax: Vec<String> = match columns {
+        SentenceColumns::Surface => Vec::new(),
+        SentenceColumns::WithSyntax => syntax_cells(&row.syntax).to_vec(),
+    };
+    surface_cells(row)
+        .into_iter()
+        .chain(syntax)
+        .chain([flags_cell(&row.flags)])
+        .collect()
+}
+
+fn surface_cells(row: &SentenceRow) -> [String; 6] {
+    let score = |pick: fn(&Readability) -> f64| {
+        row.readability
+            .as_ref()
+            .map_or_else(|a| absent(*a), |r| two_decimals(&pick(r)))
+    };
+    [
+        line_column(&row.span),
+        integer(&row.counts.words),
+        score(|r| r.flesch_reading_ease),
+        score(|r| r.flesch_kincaid_grade),
+        score(|r| r.gunning_fog),
+        integer(&row.nominalizations.nominalizations),
+    ]
+}
+
+fn syntax_cells(syntax: &Result<RowSyntax, Absence>) -> [String; 5] {
+    match syntax {
+        Err(absence) => std::array::from_fn(|_| absent(*absence)),
+        Ok(x) => [
+            x.mean_dependency_distance
+                .map_or_else(absent, |mdd| two_decimals(&mdd)),
+            integer(&x.tree_depth),
+            integer(&x.subordinate_clauses),
+            x.center_embedding
+                .map_or_else(|| "none".to_owned(), |n| integer(&n)),
+            integer(&x.passives),
+        ],
+    }
+}
+
+fn flags_cell(flags: &[&str]) -> String {
+    if flags.is_empty() {
+        NOTHING.to_owned()
+    } else {
+        flags.join(", ")
+    }
+}
+
 /// The positions of `range`'s ends.
 fn span(index: &LineIndex<'_>, range: &Range<usize>) -> Result<Span, PositionError> {
     Ok(Span {
@@ -2693,6 +2775,150 @@ mod tests {
                 );
                 assert_eq!(x.center_embedding, None);
             }
+        }
+
+        /// The cells `row` must have, written out from the criterion's formats (M8 c3).
+        fn expected_cells(row: &SentenceRow, columns: SentenceColumns) -> Vec<String> {
+            let absent = |a: &Absence| format!("absent ({a})");
+            let score = |pick: fn(&Readability) -> f64| match &row.readability {
+                Ok(r) => format!("{:.2}", pick(r)),
+                Err(a) => absent(a),
+            };
+            let syntax: Vec<String> = match (columns, &row.syntax) {
+                (SentenceColumns::Surface, _) => Vec::new(),
+                (SentenceColumns::WithSyntax, Err(a)) => vec![absent(a); 5],
+                (SentenceColumns::WithSyntax, Ok(x)) => vec![
+                    x.mean_dependency_distance
+                        .map_or_else(|a| absent(&a), |m| format!("{m:.2}")),
+                    x.tree_depth.to_string(),
+                    x.subordinate_clauses.to_string(),
+                    x.center_embedding
+                        .map_or("none".to_owned(), |n| n.to_string()),
+                    x.passives.to_string(),
+                ],
+            };
+            let flags = if row.flags.is_empty() {
+                "-".to_owned()
+            } else {
+                row.flags.join(", ")
+            };
+            let mut cells = vec![
+                format!("{}:{}", row.span.start.line(), row.span.start.column()),
+                row.counts.words.to_string(),
+                score(|r| r.flesch_reading_ease),
+                score(|r| r.flesch_kincaid_grade),
+                score(|r| r.gunning_fog),
+                row.nominalizations.nominalizations.to_string(),
+            ];
+            cells.extend(syntax);
+            cells.push(flags);
+            cells
+        }
+
+        const BOTH: [SentenceColumns; 2] = [SentenceColumns::Surface, SentenceColumns::WithSyntax];
+
+        /// Given a run without a model, and one with
+        /// When the sentence table's headers are asked for
+        /// Then they are the criterion's, the syntactic ones between `nominalizations` and
+        /// `flags` exactly with a model (M8 c2)
+        #[test]
+        fn the_sentence_headers_are_the_criterions() {
+            assert_eq!(
+                sentence_headers(SentenceColumns::Surface),
+                [
+                    "sentence",
+                    "words",
+                    "FRE",
+                    "FKGL",
+                    "Fog",
+                    "nominalizations",
+                    "flags"
+                ]
+            );
+            assert_eq!(
+                sentence_headers(SentenceColumns::WithSyntax),
+                [
+                    "sentence",
+                    "words",
+                    "FRE",
+                    "FKGL",
+                    "Fog",
+                    "nominalizations",
+                    "MDD",
+                    "depth",
+                    "clauses",
+                    "center-embedding",
+                    "passives",
+                    "flags"
+                ]
+            );
+        }
+
+        proptest! {
+            /// Given any rows of a synthetic analysis under any thresholds, and either column set
+            /// When the sentence table is rendered
+            /// Then it is the headers and the rows' cells in the formats of the criterion,
+            /// laid out like the file table, and the header alone for no row (M8 c2, c3)
+            #[test]
+            fn every_sentence_cell_reads_in_its_kinds_format(
+                f0 in any_file_analysis(),
+                t in any_thresholds(),
+            ) {
+                let f = with_flags(f0, &t);
+                let rows = rows_of(&source_for(&f), &f, &t);
+                for columns in BOTH {
+                    let headers = sentence_headers(columns);
+                    let mut grid: Vec<Vec<String>> =
+                        vec![headers.iter().map(|h| (*h).to_owned()).collect()];
+                    for row in &rows {
+                        let cells = sentence_cells(row, columns);
+                        prop_assert_eq!(cells.len(), headers.len());
+                        prop_assert_eq!(&cells, &expected_cells(row, columns));
+                        grid.push(cells);
+                    }
+                    prop_assert_eq!(render_sentences(&rows, columns), layout(&grid).join("\n"));
+                }
+                let header_alone = layout(&[sentence_headers(SentenceColumns::Surface)
+                    .iter()
+                    .map(|h| (*h).to_owned())
+                    .collect::<Vec<_>>()])
+                .join("\n");
+                prop_assert_eq!(render_sentences(&[], SentenceColumns::Surface), header_alone);
+            }
+        }
+
+        /// Given the example sentence parsed
+        /// When its sentence table is rendered with the syntactic columns
+        /// Then it reads exactly the two lines of criterion 9 (M8 c9)
+        #[test]
+        fn the_examples_row_is_criterion_9s() {
+            let f = parsed_with(EXAMPLE_TEXT, &mut example_parser());
+            let rows = rows_of(EXAMPLE_TEXT, &f, &DEFAULTS);
+            assert_eq!(
+                render_sentences(&rows, SentenceColumns::WithSyntax),
+                "  sentence  words  FRE     FKGL   Fog    nominalizations  MDD   depth  clauses  center-embedding  passives  flags\n  1:1       13     -21.11  19.43  23.66  1                2.67  4      1        8                 0         CenterEmbedding"
+            );
+        }
+
+        /// Given the example sentence under a tree depth limit of 3
+        /// When its row is rendered
+        /// Then its flags cell joins the two names with a comma and a space (M8 c3)
+        #[test]
+        fn two_flags_are_joined_with_a_comma() {
+            let t = Thresholds {
+                max_tree_depth: 3,
+                ..DEFAULTS
+            };
+            let f = analyze_parsed(
+                EXAMPLE_TEXT,
+                SourceFormat::Markdown,
+                &t,
+                &mut example_parser(),
+            )
+            .unwrap();
+            let rows = rows_of(EXAMPLE_TEXT, &f, &t);
+            let line = render_sentences(&rows, SentenceColumns::WithSyntax);
+            assert!(line.ends_with("DeepTree, CenterEmbedding"), "{line}");
         }
 
         /// Given a sentence whose parse holds a passive construction
