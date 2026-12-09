@@ -1,0 +1,29 @@
+# Runs the same gates as the pre-commit hook (`just verify`) inside the pinned devenv
+# environment (CONSTITUTION B4: no host toolchain). Do not add `continue-on-error` or `|| true`:
+# a red gate must fail the job.
+#
+# The five model-backed tests skip without VERNIER_TEST_MODEL (the UD model is licensed and
+# never downloaded here); the ONNX runtime comes from devenv.nix (ORT_DYLIB_PATH).
+name: verify
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
+        with:
+          name: devenv
+      # Same devenv release that wrote devenv.lock; bump both together.
+      - name: Install devenv
+        run: nix profile add github:cachix/devenv/v2.4.0
+      - name: just verify
+        run: devenv shell -- just verify

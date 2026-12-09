@@ -145,7 +145,7 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
 
 ## Next action
 
-Spec 001 is `DONE` (2026-12-09): the user confirmed delta 001's three Spec-Approval conditions, passed Comprehension and accepted M1–M7 on the conceptual overview `docs/specs/001-vernier/2026-12-09-what-vernier-does.md`. Next work comes from `docs/BACKLOG.md` by trigger: item 7 (CI workflow) is triggered, since `main` is pushed to `origin` (`github.com/GRBurst/vernier`).
+Spec 001 is `DONE` (2026-12-09): the user confirmed delta 001's three Spec-Approval conditions, passed Comprehension and accepted M1–M7 on the conceptual overview `docs/specs/001-vernier/2026-12-09-what-vernier-does.md`. BACKLOG item 7 (CI workflow) is resolved by `.github/workflows/verify.yml`, pending its first run. **Next action: the user pushes and checks the first run of the `verify` workflow on GitHub** (it ran `actionlint` clean locally but has never run on a runner; if `nix profile add github:cachix/devenv/v2.4.0` or `devenv shell -- just verify` fails there, fix the workflow). After that, next work comes from `docs/BACKLOG.md` by trigger.
 
 Measurement corpus for delta 001: `git worktree add --detach .sdd/d001-corpus ecabef0` (exists now), programs in `measurements/document-worst-case/`, built copy in `.sdd/d001-spike/` (run with `VERNIER_CORPUS=$PWD/../d001-corpus`).
 
