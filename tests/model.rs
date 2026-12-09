@@ -293,3 +293,39 @@ fn thresholds_reach_the_rows_flags() {
     let row = stdout.lines().last().unwrap_or_default();
     assert!(row.ends_with(&format!("  {}", names.join(", "))), "{row}");
 }
+
+/// Given `example.md`, whose only line is the M3a example sentence, and the model
+/// When `vernier analyze --sentences --format json` runs on it
+/// Then its one sentence object holds the parse's values: tree depth 4, subordinate clauses 1,
+/// center-embedding 8, passives 0, flags `["CenterEmbedding"]`, and the mean dependency distance
+/// of the whole file (delta 002 M8 criterion 7)
+#[test]
+fn analyze_json_sentences_hold_the_parse_values() {
+    let Some(model) = model() else { return };
+    let out = vernier_on(
+        &["analyze", "--sentences", "--format", "json"],
+        &model,
+        "example.md",
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
+    let file = &document["files"][0];
+    let rows = file["sentences"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    assert_eq!(rows.len(), 1, "{stdout}");
+    let row = &rows[0];
+    assert_eq!(row["tree_depth"], 4, "{stdout}");
+    assert_eq!(row["subordinate_clauses"], 1, "{stdout}");
+    assert_eq!(row["center_embedding"], 8, "{stdout}");
+    assert_eq!(row["passives"], 0, "{stdout}");
+    assert_eq!(
+        row["flags"],
+        serde_json::json!(["CenterEmbedding"]),
+        "{stdout}"
+    );
+    let whole_file = &file["metrics"]["mean_dependency_distance"]["whole_file"];
+    assert!(whole_file.is_number(), "{stdout}");
+    assert_eq!(&row["mean_dependency_distance"], whole_file, "{stdout}");
+}

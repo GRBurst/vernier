@@ -110,6 +110,16 @@ enum SentenceRows {
     Shown,
 }
 
+impl Mode {
+    /// `analyze`'s choice; `check` never shows rows (JSON `null`).
+    fn rows(self) -> SentenceRows {
+        match self {
+            Self::Analyze(_, rows) => rows,
+            Self::Check => SentenceRows::Hidden,
+        }
+    }
+}
+
 /// The shared arguments and what the command line asked for.
 fn args_and_mode(command: Command) -> (Args, Mode) {
     match command {
@@ -224,7 +234,13 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
         outcomes.push(outcome);
     }
     if args.format == OutputFormat::Json {
-        outcomes.push(print_document(mode.aggregate(), &reports, out, err)?);
+        outcomes.push(print_document(
+            mode.aggregate(),
+            mode.rows(),
+            &reports,
+            out,
+            err,
+        )?);
     }
     print_run(mode, args, &reports, out)?;
     out.flush()?;
@@ -513,10 +529,12 @@ fn run_files<'a>(reports: &'a [Report], paths: &'a [String]) -> Vec<RunFile<'a>>
         .collect()
 }
 
-/// Writes the JSON document of `reports` and their run (naming `aggregate`) to `out`: `Clean` when written,
+/// Writes the JSON document of `reports` and their run (naming `aggregate`), each file with its
+/// sentence rows when `rows` shows them, to `out`: `Clean` when written,
 /// `Unreadable` (named on `err`) when it cannot be serialized, or the failed write.
 fn print_document<W: Write, E: Write>(
     aggregate: Aggregate,
+    rows: SentenceRows,
     reports: &[Report],
     out: &mut W,
     err: &mut E,
@@ -529,7 +547,10 @@ fn print_document<W: Write, E: Write>(
             path: path.clone(),
             summary: &r.summary,
             diagnostics: &r.diagnostics,
-            sentences: None,
+            sentences: match rows {
+                SentenceRows::Shown => Some(r.rows.as_slice()),
+                SentenceRows::Hidden => None,
+            },
         })
         .collect();
     let run = summarize_run(&run_files(reports, &paths), aggregate);

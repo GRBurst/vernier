@@ -1775,3 +1775,61 @@ fn a_usage_error_exits_2() {
         assert!(!out.stderr.is_empty(), "{args:?}");
     }
 }
+
+/// Given `sample.md` and `long.md`, and an empty file
+/// When `analyze` and `check` run in JSON, with and without `--sentences`
+/// Then every file object has the key `sentences`: `null` unless `analyze --sentences` is given
+/// (`check` too), else an array with one object per sentence (the file's `metrics.sentences`),
+/// the empty file's `[]`; `schema_version` stays 2 (delta 002 M8 criterion 7)
+// why: a test; an empty file that cannot be written is a failure to report.
+#[allow(clippy::unwrap_used)]
+#[test]
+fn json_sentences_are_null_unless_asked() {
+    let (sample, long) = (fixture("sample.md"), fixture("long.md"));
+    let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vernier-empty-json.md");
+    std::fs::write(&empty, "").unwrap();
+    let files: [&Path; 3] = [&sample, &long, &empty];
+    for args in [
+        &["analyze", "--format", "json"][..],
+        &["check", "--format", "json"],
+    ] {
+        let (_, value) = json(args, &files);
+        for file in value["files"].as_array().unwrap() {
+            let object = file.as_object().unwrap();
+            assert!(object.contains_key("sentences"), "{args:?}: {file}");
+            assert!(object["sentences"].is_null(), "{args:?}: {file}");
+        }
+    }
+    let (code, value) = json(&["analyze", "--sentences", "--format", "json"], &files);
+    assert_eq!(code, Some(0));
+    assert_eq!(value["schema_version"], 2);
+    let counts = [4, 3, 0].map(serde_json::Value::from);
+    for (file, count) in value["files"].as_array().unwrap().iter().zip(counts) {
+        assert_eq!(file["metrics"]["sentences"], count, "{file}");
+        let rows = file["sentences"].as_array().unwrap();
+        assert_eq!(rows.len() as u64, count.as_u64().unwrap(), "{file}");
+    }
+}
+
+/// Given `sample.md` and no model
+/// When `vernier analyze --sentences --format json` runs on it
+/// Then its first sentence's object is delta 002 M8's illustration, key for key
+#[test]
+fn analyze_json_holds_the_samples_first_sentence() {
+    let (code, value) = json(
+        &["analyze", "--sentences", "--format", "json"],
+        &[&fixture("sample.md")],
+    );
+    assert_eq!(code, Some(0));
+    let illustration = serde_json::json!({
+        "line": 7, "column": 1, "end_line": 7, "end_column": 110, "words": 13,
+        "syllables": 33, "complex_words": 6,
+        "flesch_reading_ease": -21.11384615384611,
+        "flesch_kincaid_grade": 19.43384615384615,
+        "gunning_fog": 23.661538461538463,
+        "nominalizations": 1, "nominalization_ratio": 0.07692307692307693,
+        "mean_dependency_distance": null, "tree_depth": null, "subordinate_clauses": null,
+        "center_embedding": null, "passives": null, "flags": []
+    });
+    assert_eq!(value["files"][0]["sentences"][0], illustration);
+}
