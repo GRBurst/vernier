@@ -1,4 +1,4 @@
-# Per-sentence output — conceptual overview (delta 002, for approval)
+# Per-sentence output — conceptual overview (delta 002)
 
 Plain language, for the user's approval before the spec text is reviewed. The binding text is [history/delta-002-per-sentence-output.md](history/delta-002-per-sentence-output.md) (milestone M8). Your words, 2026-09-30: "a per-sentence evaluation output can be an addition, but is not the main goal" (BACKLOG 12).
 
@@ -45,7 +45,22 @@ A row's FRE, FKGL and Fog are that one sentence's. The file's worst FKGL is over
 7. JSON array per file, `null` when not asked for, version 2 — the change only adds a key, as M7 did.
 8. No fitting to the terminal width — like today's tables. Without a model the table is 60–71 characters wide (median 70) on this repository's files; with one it was 108–145 on the test fixtures.
 
-## Questions for you
+## Your answers (2026-12-09)
 
-- **Q1. Keep a sentence's own FRE, FKGL and Fog in the rows?** Recommended: yes (you asked for "its scores"; they catch dense sentences that length misses). Alternative: leave them out of the table, keep them in JSON, so no row seems to contradict the file's worst.
-- **Q2. Show a piece of the sentence's text in each row?** Recommended: no, the position only: an 80-column terminal has about 8 characters left after a row, sentences are a median 109 characters, and an excerpt needs rules for markup and line breaks. Alternative: a cut-off excerpt as the last column.
+You approved this overview and took both recommendations: Q1 a row shows the sentence's own FRE, FKGL and Fog; Q2 no excerpt, the position only.
+
+## What the acceptance criteria promise (for spec approval)
+
+The delta's M8 has nine criteria; each becomes one or more automatic tests. In plain words:
+
+1. **The switch.** `analyze` accepts `--sentences` (off by default, listed in `--help`); `check --sentences` is refused as a usage error (exit 2).
+2. **The table.** With the switch, each file's table is followed by a sentence table: one header, one row per sentence, in file order, laid out like the file table. Columns as above; the five parse columns only when a model is loaded.
+3. **The cells.** Position as `line:col`; counts as whole numbers; scores and MDD with two decimals, rounded like the file table; a parsed sentence without a center-embedding reads `none`; a missing value reads `absent (<reason>)`; flags as names joined by `, ` or `-`.
+4. **Nothing else moves.** Take the sentence tables out and the output is byte for byte what it is without the switch, for every format but JSON, every `--aggregate` and any list of files; the rows are the same whether you ask for the worst or the p90.
+5. **Rows agree with the file.** As many rows as the file has sentences; each row's position is the one `check` would print for that sentence; the rows' average word count is the file's sentence length; a row has flags exactly when `check` reports that sentence.
+6. **Rows agree with the worst values, where they can.** For sentence length and the four parse metrics, the hardest row is the file's worst and sits at the worst's position. For FRE, FKGL, Fog and the nominalization ratio no such promise holds (the worst there is over ~100-word passages), except in a one-sentence file.
+7. **JSON.** Each file object gets `sentences`: an array of one object per sentence with all the values (missing ones `null`), or `null` without the switch, in `check` too; `schema_version` stays 2. Summing the sentences' words, syllables and complex words gives back the file's whole-file scores.
+8. **Exact output, no model.** `tests/fixtures/sample.md` prints exactly the lines written in the delta.
+9. **Exact output, with the model.** `tests/fixtures/example.md` prints exactly its row with the five parse columns (center-embedding 8, flag `CenterEmbedding`).
+
+Approving the spec means: these nine promises are what you want, clear enough that two people would build the same output, and nothing is missing.
