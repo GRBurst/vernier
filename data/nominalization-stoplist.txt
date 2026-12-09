@@ -61,3 +61,41 @@ science
 sentence
 session
 version
+#
+# Added for vernier from docs/specs/001-vernier/2026-12-09-next-work-questions-answered.md (Q1,
+# the committed measurement that M4 plan-M4.md deferred). Selection: every lemma the research
+# oracle and a hand check labelled "not a nominalization", with >= 3 tokens in the docs corpus or
+# OneStopEnglish, minus names. Held-out CLEAR precision 87.5 % -> 92.8 %; none of these removes a
+# real nominalization.
+ambition
+auction
+celebrity
+community
+corporation
+dignity
+dimension
+experience
+finance
+friction
+implement
+increment
+licence
+malnutrition
+mansion
+monument
+nuisance
+nutrition
+parliament
+pension
+petition
+portion
+precaution
+precondition
+proportion
+provenance
+segment
+sequence
+substance
+surveillance
+television
+tournament

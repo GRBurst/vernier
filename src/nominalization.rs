@@ -207,6 +207,21 @@ mod tests {
         assert_eq!(surface_nominalizations(["rations"], &stoplist), 0);
     }
 
+    /// Given the false positives that the stoplist research measured (docs/specs/001-vernier/
+    /// 2026-12-09-next-work-questions-answered.md, Q1), e.g. `experience` and `provenance`
+    /// When each is checked through the surface lemma
+    /// Then none is a nominalization
+    #[test]
+    fn measured_false_positives_are_not_nominalizations() {
+        let stoplist = Stoplist::committed();
+        for word in ["experience", "provenance"] {
+            assert!(
+                !is_nominalization(&surface_lemma(word), &stoplist),
+                "{word}"
+            );
+        }
+    }
+
     /// Given parsed tokens: a `VERB` `commission`, a `NOUN` `decisions` with lemma `decision`, a
     /// `NOUN` `cities` with the stoplisted lemma `city`, and a `NOUN` `motions` lemma `motion`
     /// When nominalizations are counted from the parse

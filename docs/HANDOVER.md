@@ -42,7 +42,7 @@
   - `analysis.rs`: `SentenceAnalysis.nominalizations` is the effective count (surface words without a parse, `NOUN` lemmas with one); `SentenceSyntax.passives`; `FileAnalysis.passives` is `None` without a parse. `summary` prints a fourth line: `nominalization ratio 0.286 (4 of 14 words), passive voice absent (no parse)` (since M5 a table row; since audit 014 passive voice is absent whenever no sentence was parsed).
   - Spec fixed in place: the `-ies` lemma (audit 007) and possessives (audit 008). Plan fixed: alignment after a substituted form (audit 009, with a documented one-offset limit).
   - Changed tests (layout only): `tests/cli.rs analyze_prints_surface_metrics` expects 8 lines with a stride of 4; summary's two full-render witnesses gain line 4; M3a P14's parse-only eraser also resets `passives`.
-  - A by-hand run gave README 5/117, spec 46/2107. Candidate stoplist additions for later: `segment`, maybe `distance`, `evidence`, `density`, `reference`.
+  - A by-hand run gave README 5/117, spec 46/2107. Candidate stoplist additions for later: `segment`, maybe `distance`, `evidence`, `density`, `reference`. **Resolved 2026-12-09** (`docs/specs/001-vernier/2026-12-09-next-work-questions-answered.md`, Q1): `segment` plus 31 measured false positives added (32 in all); `distance`, `evidence`, `density`, `reference` are real nominalizations and stay counted.
 - **M3b spike report committed** (7f60be9): `docs/specs/001-vernier/research/m3b-parser-spike.md`, sample `measurements/parser-sample.md` (50 sentences), condensed logs `measurements/m3b-spike-data.md`.
   - udpipe (UDPipe 1 via `udpipe-rs` 0.2.0): builds offline in devenv, 1.3 MB binary, model 16 MB, per sentence median 13–17 ms / p95 32–49 ms, RSS ~104 MiB, lemmas yes, UAS vs UDPipe 2 83.0 %.
   - ONNX via `ort`: `download-binaries` breaks B4 (nix onnxruntime works), 27 MB binary, model 507 MB, median ~450 ms / p95 2.3 s (quadratic in sentence length), RSS ~1 GiB, no lemmas/XPOS, UAS 94.8 %, MST decoding.
@@ -135,7 +135,6 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
 
 - Spec 001 `DONE` 2026-12-09 (`gates.md` *Comprehension — 2026-12-09*, Spec-Approval conditions confirmed). Not checked by hand and still worth a look on a real terminal: M5 colour with and without `NO_COLOR=1`; the GitHub Actions example in a real repository.
 - Proposed gate (audit 028): a pre-commit check that fails a commit staging more than 5 files without a split marker. Not added; the user decides.
-- M4 candidate stoplist additions (see above); decide on real prose, not by guess.
 - `just spec-check <file>` on a non-spec file (plan, audit) fails its title rule; the hook's default run checks specs only. Expected, not friction.
 - Subagents: set `overrideModel` and `overrideThinkingLevel` on every spawn by the routing in `~/.pi/agent/AGENTS.md` (audit 025; every spawn of spec 001 inherited Opus `high`).
 
