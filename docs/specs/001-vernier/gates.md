@@ -296,3 +296,4 @@ Verdict is `PASSED`, `FAILED` or `NOT_RUN` (with reason).
   2. Passive voice: the file count with "in N of M sentences", not the worst sentence's count (user had ticked the latter).
   3. `--aggregate` offers `worst|p90`, no `mean`; the p90 row names its unit's position (the report had `-`).
 - Residue: the pass-5 repairs (bcfaec2) are unreviewed (see Review pass 5).
+- Conditions confirmed by the user on 2026-12-09 (question batch after the fold-back): 1 passages, 2 count with "in N of M sentences", 3 `worst|p90` without `mean`, all as built. No later delta needed.
