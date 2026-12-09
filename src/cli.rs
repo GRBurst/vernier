@@ -32,6 +32,9 @@ pub struct AnalyzeArgs {
     /// 90th percentile.
     #[arg(long, value_enum, default_value_t = Aggregate::Worst)]
     pub aggregate: Aggregate,
+    /// Also print, under each file, a table with one row per sentence; JSON gains the rows.
+    #[arg(long = "sentences")]
+    pub shows_sentences: bool,
 }
 
 /// The files and thresholds shared by both commands.
@@ -308,6 +311,50 @@ mod tests {
             assert!(analyze.contains(shown), "{shown}: {analyze}");
         }
         assert!(!help("check").contains("--aggregate"));
+    }
+
+    /// The `--sentences` switch of a parsed `analyze` command line.
+    // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    fn shows_sentences(args: &[&str]) -> bool {
+        match parse(args).unwrap().command {
+            Command::Analyze(analyze) => analyze.shows_sentences,
+            Command::Check(_) => panic!("parsed as check"),
+        }
+    }
+
+    /// Given `analyze` with and without `--sentences`
+    /// When it is parsed
+    /// Then the switch is on only when given (delta 002 M8 criterion 1)
+    #[test]
+    fn analyze_takes_the_sentences_switch() {
+        assert!(!shows_sentences(&["analyze", "a.md"]));
+        assert!(shows_sentences(&["analyze", "--sentences", "a.md"]));
+    }
+
+    /// Given `check` with `--sentences`
+    /// When it is parsed
+    /// Then clap refuses the argument as unknown, a usage error (delta 002 M8 criterion 1)
+    #[test]
+    fn check_refuses_sentences() {
+        let refused = parse(&["check", "--sentences", "a.md"]).unwrap_err();
+        assert_eq!(refused.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    /// Given the rendered `--help` of both commands
+    /// When it is read
+    /// Then `analyze`'s names `--sentences`; `check`'s does not (delta 002 M8 criterion 1)
+    #[test]
+    fn analyze_help_lists_the_sentences_switch() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let mut help = |command: &str| {
+            cli.find_subcommand_mut(command)
+                .map(|c| c.render_long_help().to_string())
+                .unwrap_or_default()
+        };
+        assert!(help("analyze").contains("--sentences"));
+        assert!(!help("check").contains("--sentences"));
     }
 
     /// Given each aggregate

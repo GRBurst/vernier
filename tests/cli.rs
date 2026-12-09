@@ -306,6 +306,44 @@ fn check_refuses_the_aggregate_option() {
     assert!(out.stdout.is_empty());
 }
 
+/// Given `analyze` with `--sentences` on `tests/fixtures/sample.md`
+/// When it runs
+/// Then the switch is accepted: exit 0 (delta 002 M8 criterion 1)
+#[test]
+fn analyze_accepts_the_sentences_switch() {
+    let out = vernier_in_the_crate(&["analyze", "--sentences", "tests/fixtures/sample.md"]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// Given `analyze --help` and `check --help`
+/// When they run
+/// Then `analyze`'s stdout names `--sentences`; `check`'s does not (delta 002 M8 criterion 1)
+#[test]
+fn analyze_help_lists_the_sentences_switch() {
+    let analyze = vernier_in_the_crate(&["analyze", "--help"]);
+    let check = vernier_in_the_crate(&["check", "--help"]);
+    assert!(String::from_utf8_lossy(&analyze.stdout).contains("--sentences"));
+    assert!(!String::from_utf8_lossy(&check.stdout).contains("--sentences"));
+}
+
+/// Given `check` with `--sentences`
+/// When it runs
+/// Then clap refuses it as a usage error: exit 2, clap's text naming `--sentences` on stderr,
+/// nothing on stdout (delta 002 M8 criterion 1)
+#[test]
+fn check_refuses_the_sentences_switch() {
+    let args = ["check", "--sentences", "tests/fixtures/long.md"];
+    let out = vernier_in_the_crate(&args);
+    let rendered = Cli::try_parse_from([&["vernier"], &args[..]].concat())
+        .unwrap_err()
+        .render()
+        .to_string();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), rendered);
+    assert!(rendered.contains("'--sentences'"), "{rendered}");
+    assert!(out.stdout.is_empty());
+}
+
 /// Given `tests/fixtures/passages.md` (15 sentences, 5 passages) and no model
 /// When `vernier analyze --aggregate p90 tests/fixtures/passages.md` runs
 /// Then it prints delta 001 M7 criterion 9's table exactly: the header `p90`, the passage
