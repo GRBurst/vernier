@@ -144,7 +144,7 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
 
 ## Next action
 
-Spec 001 is `DONE` (2026-12-09): the user confirmed delta 001's three Spec-Approval conditions, passed Comprehension and accepted M1–M7 on the conceptual overview `docs/specs/001-vernier/2026-12-09-what-vernier-does.md`. BACKLOG item 7 (CI workflow) is resolved by `.github/workflows/verify.yml`, pending its first run. **Next action: the user pushes and checks the first run of the `verify` workflow on GitHub** (it ran `actionlint` clean locally but has never run on a runner; if `nix profile add github:cachix/devenv/v2.4.0` or `devenv shell -- just verify` fails there, fix the workflow). After that, next work comes from `docs/BACKLOG.md` by trigger.
+Spec 001 is `DONE` (2026-12-09) and CI is green on GitHub. Every open BACKLOG item waits for its trigger (3 config file, 4 inline suppression, 5 languages, 6 performance budget, 10 UDPipe backend: follow-up the user deferred, 12 per-sentence output). **Next action: the user names the next goal, or a trigger fires; re-enter `devenv shell` once so the new `commit-size` hook is installed.**
 
 Session 2026-12-09, after DONE (all direct-patch):
 - 285b452 evidence report `docs/specs/001-vernier/2026-12-09-next-work-questions-answered.md` (stoplist candidates, parser speed, which backlog items are workable).
@@ -152,7 +152,8 @@ Session 2026-12-09, after DONE (all direct-patch):
 - 4decca7 ONNX intra-op spinning off: outputs byte-identical, parser-sample `check` median 39.3 s → 28.7 s, user CPU 499 s → 194 s on a loaded machine (`measurements/performance-baseline.md`, new dated section).
 - bf2d8d9 `just spec-check` has a delta mode and a `block-twice` rule (BACKLOG 13 resolved). It does not compare a fold with its delta, so audit 032's rule stands. The next delta is checked by bare `just spec-check`.
 - User answers 2026-12-09 (report Q3): (A) yes to both: the >5-files gate (BACKLOG 15) and the review-pass restart rule (BACKLOG 14), not yet done; (B) UDPipe backend not now, keep as follow-up (BACKLOG 10); (C) no false positive without a text fix yet (BACKLOG 4 waits). The user stopped the session here to push and check the first CI run.
-- **Next action after the CI run is green: BACKLOG 14 (one PROCESS sentence) and BACKLOG 15 (commit-msg hook in `.pre-commit-config.yaml`, test first), both direct-patch.**
+- CI: the user pushed; the first `verify` run on GitHub is green (2026-12-09), so BACKLOG 7 is fully resolved.
+- BACKLOG 14 (PROCESS phase 4: a Clarification rewrite restarts the review pass count) and BACKLOG 15 (commit-msg hook `commit-size`: > 5 staged files needs a `split-exempt: <reason>` line; `tools/commit-size/`, tests in `just verify`) are done. `.pre-commit-config.yaml` is generated and gitignored: the hook is active only after the next `devenv shell` entry regenerates it (nested devenv is denied in the agent sandbox).
 
 Measurement corpus for delta 001: `git worktree add --detach .sdd/d001-corpus ecabef0` (exists now), programs in `measurements/document-worst-case/`, built copy in `.sdd/d001-spike/` (run with `VERNIER_CORPUS=$PWD/../d001-corpus`).
 
