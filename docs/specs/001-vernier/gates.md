@@ -333,3 +333,12 @@ Verdict is `PASSED`, `FAILED` or `NOT_RUN` (with reason).
 ## Delta 002 — Spec-Approval — 2026-12-09
 
 - Verdict: PASSED, granted by the user on 2026-12-09 ("Spec approved"), after reading the overview's plain-language reading of M8's nine criteria (8812697). Delta Status `APPROVED`.
+
+## Delta 002 — Comprehension — 2026-12-09
+
+- Verdict: PASSED, by the user on 2026-12-09 ("the correction matches what I meant; start M8"). Questions written by fresh-context reviewer `d002-comprehension` from the delta and overview (expected answers held back in `.sdd/gates/d002-comprehension.md`).
+- Restatement: "metrics for each sentence".
+- C1 (no-model columns): matched — position, words, FRE, FKGL, Fog, nominalizations, flags; the five parse columns only with a model, by design (M8 criterion 2).
+- C2 (row FKGL above the file's worst): matched — the worst of FRE, FKGL, Fog and the ratio is over ~100-word passages (Definitions, *Sentence values*; M8 criterion 6).
+- C3: half matched — `check --sentences` refused (M8 criterion 1); the user described JSON with the switch; corrected: without `--sentences` each file object holds `"sentences": null`, in `check` too (M8 criterion 7). The user confirmed the correction matches their intent.
+- Phase 2 exit: Clarification, Spec-Approval and Comprehension all PASSED for delta 002.
