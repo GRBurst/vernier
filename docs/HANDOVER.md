@@ -151,7 +151,8 @@ Session 2026-12-09, after DONE (all direct-patch):
 - b53def6 stoplist +32 measured false positives (precision docs 90.7 → 98.8 %, OneStopEnglish 88.1 → 98.1 %, held-out CLEAR 87.5 → 92.8 %; recall unchanged).
 - 4decca7 ONNX intra-op spinning off: outputs byte-identical, parser-sample `check` median 39.3 s → 28.7 s, user CPU 499 s → 194 s on a loaded machine (`measurements/performance-baseline.md`, new dated section).
 - bf2d8d9 `just spec-check` has a delta mode and a `block-twice` rule (BACKLOG 13 resolved). It does not compare a fold with its delta, so audit 032's rule stands. The next delta is checked by bare `just spec-check`.
-- Owed to the user (report Q3): (A) add the audit-028 gate (> 5 staged files needs a `split-exempt:` marker) and BACKLOG 14 (restart review pass count after a Clarification rewrite; triggered by bf2d8d9's PROCESS sentence); (B) UDPipe backend now (BACKLOG 10; recommended not now); (C) any false positive without a text fix (BACKLOG 4 trigger).
+- User answers 2026-12-09 (report Q3): (A) yes to both: the >5-files gate (BACKLOG 15) and the review-pass restart rule (BACKLOG 14), not yet done; (B) UDPipe backend not now, keep as follow-up (BACKLOG 10); (C) no false positive without a text fix yet (BACKLOG 4 waits). The user stopped the session here to push and check the first CI run.
+- **Next action after the CI run is green: BACKLOG 14 (one PROCESS sentence) and BACKLOG 15 (commit-msg hook in `.pre-commit-config.yaml`, test first), both direct-patch.**
 
 Measurement corpus for delta 001: `git worktree add --detach .sdd/d001-corpus ecabef0` (exists now), programs in `measurements/document-worst-case/`, built copy in `.sdd/d001-spike/` (run with `VERNIER_CORPUS=$PWD/../d001-corpus`).
 
