@@ -28,7 +28,7 @@ tests/fixtures/long.md: 2 prose spans, 37 words
 ## What stays unchanged
 
 - Without `--sentences`: the text and compact output, byte for byte. JSON only gains `"sentences": null` per file; `schema_version` stays 2.
-- `check` (`check --sentences` is refused), the file table, the worst values, `--aggregate`, the run block.
+- `check`'s text and compact output (`check --sentences` is refused; its JSON gains `"sentences": null` too), the file table, the worst values, `--aggregate`, the run block.
 
 ## Read a row with care
 
