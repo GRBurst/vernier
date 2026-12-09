@@ -481,6 +481,7 @@ fn print_document<W: Write, E: Write>(
             path: path.clone(),
             summary: &r.summary,
             diagnostics: &r.diagnostics,
+            sentences: None,
         })
         .collect();
     let run = summarize_run(&run_files(reports, &paths), aggregate);

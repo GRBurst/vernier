@@ -105,7 +105,7 @@ proptest! {
             .collect();
         prop_assert_eq!(found.len(), ends.len());
         let summary = summarize(&source, SourceFormat::Markdown, &file, Aggregate::Worst).unwrap();
-        let report = FileReport { path: "f.md".to_owned(), summary: &summary, diagnostics: &found };
+        let report = FileReport { path: "f.md".to_owned(), summary: &summary, diagnostics: &found, sentences: None };
         let json: serde_json::Value = serde_json::from_str(&document(Aggregate::Worst, &[report], None).unwrap()).unwrap();
         for (i, (d, (first, last))) in found.iter().zip(ends).enumerate() {
             let rendered = render_text("f.md", &source, d, Style::Plain);

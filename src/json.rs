@@ -7,7 +7,7 @@ use crate::diagnostic::{CODE, Diagnostic, FlagMessage, TITLE};
 use crate::nominalization::NominalizationCount;
 use crate::position::Position;
 use crate::readability::Readability;
-use crate::summary::{FileSummary, RunSpan, RunSummary, Span, Summary};
+use crate::summary::{FileSummary, RunSpan, RunSummary, SentenceRow, Span, Summary};
 use crate::worst::{Aggregate, MetricWorst};
 
 /// The version of the document's schema.
@@ -19,6 +19,8 @@ pub struct FileReport<'a> {
     pub path: String,
     pub summary: &'a FileSummary,
     pub diagnostics: &'a [Diagnostic],
+    /// The rows of `analyze --sentences`; `None` writes `"sentences": null`.
+    pub sentences: Option<&'a [SentenceRow]>,
 }
 
 /// The document for `files`, pretty-printed; `aggregate` names which value of each passage and
@@ -67,6 +69,7 @@ struct FileJson<'a> {
     path: &'a str,
     metrics: MetricsJson<FileStartJson>,
     diagnostics: Vec<DiagnosticJson<'a>>,
+    sentences: Option<Vec<SentenceJson>>,
 }
 
 impl<'a> FileJson<'a> {
@@ -75,6 +78,60 @@ impl<'a> FileJson<'a> {
             path: &report.path,
             metrics: MetricsJson::of(report.summary, WholeJson::File),
             diagnostics: report.diagnostics.iter().map(DiagnosticJson::of).collect(),
+            sentences: report
+                .sentences
+                .map(|rows| rows.iter().map(SentenceJson::of).collect()),
+        }
+    }
+}
+
+/// One sentence's own values (Definitions, *Sentence values*): a number, or `null` when absent.
+#[derive(Serialize)]
+struct SentenceJson {
+    line: usize,
+    column: usize,
+    end_line: usize,
+    end_column: usize,
+    words: usize,
+    syllables: usize,
+    complex_words: usize,
+    flesch_reading_ease: Option<f64>,
+    flesch_kincaid_grade: Option<f64>,
+    gunning_fog: Option<f64>,
+    nominalizations: usize,
+    nominalization_ratio: Option<f64>,
+    mean_dependency_distance: Option<f64>,
+    tree_depth: Option<usize>,
+    subordinate_clauses: Option<usize>,
+    center_embedding: Option<usize>,
+    passives: Option<usize>,
+    flags: Vec<&'static str>,
+}
+
+impl SentenceJson {
+    fn of(row: &SentenceRow) -> Self {
+        let scores = row.readability.as_ref().ok();
+        let syntax = row.syntax.as_ref().ok();
+        Self {
+            line: row.span.start.line(),
+            column: row.span.start.column(),
+            end_line: row.span.end.line(),
+            end_column: row.span.end.column(),
+            words: row.counts.words,
+            syllables: row.counts.syllables,
+            complex_words: row.counts.complex_words,
+            flesch_reading_ease: scores.map(|r| r.flesch_reading_ease),
+            flesch_kincaid_grade: scores.map(|r| r.flesch_kincaid_grade),
+            gunning_fog: scores.map(|r| r.gunning_fog),
+            nominalizations: row.nominalizations.nominalizations,
+            nominalization_ratio: row.nominalizations.ratio(),
+            mean_dependency_distance: syntax.and_then(|x| x.mean_dependency_distance.ok()),
+            tree_depth: syntax.map(|x| x.tree_depth),
+            subordinate_clauses: syntax.map(|x| x.subordinate_clauses),
+            // why: Definitions, *Sentence values*: a parsed sentence without one is 0 in JSON.
+            center_embedding: syntax.map(|x| x.center_embedding.unwrap_or(0)),
+            passives: syntax.map(|x| x.passives),
+            flags: row.flags.clone(),
         }
     }
 }
@@ -383,13 +440,17 @@ impl<'a> FlagJson<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::FileAnalysis;
     use crate::analysis::{Thresholds, analyze};
     use crate::diagnostic::diagnostics;
     use crate::prose::SourceFormat;
-    use crate::summary::{RunSpan, Span, summarize, summarize_run};
+    use crate::readability::{SurfaceCounts, readability};
+    use crate::summary::SentenceRow;
+    use crate::summary::{RunSpan, Span, locate_units, sentence_rows, summarize, summarize_run};
     use crate::testing::{
         EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, PASSIVE_CONLLU, PASSIVE_TEXT, ProjectedRoots,
-        any_file_summary, any_run, markdown_document, measured_run, run_files, tokens_from_conllu,
+        any_file_analysis, any_file_summary, any_run, any_thresholds, markdown_document,
+        measured_run, run_files, source_for, tokens_from_conllu, with_flags,
     };
     use crate::worst::{Aggregate, MetricWorst};
     use proptest::prelude::*;
@@ -435,11 +496,13 @@ mod tests {
                 path: "long.md".to_owned(),
                 summary: &long_summary,
                 diagnostics: &long_found,
+                sentences: None,
             },
             FileReport {
                 path: "sample.md".to_owned(),
                 summary: &sample_summary,
                 diagnostics: &sample_found,
+                sentences: None,
             },
         ]);
         assert_eq!(value["schema_version"], 2);
@@ -476,6 +539,7 @@ mod tests {
             path: "p.md".to_owned(),
             summary: &summary,
             diagnostics: &[],
+            sentences: None,
         }]);
         let metrics = &value["files"][0]["metrics"];
         assert_eq!(metrics["passives"], Value::Null);
@@ -537,7 +601,7 @@ mod tests {
             let reports: Vec<FileReport<'_>> = measured
                 .iter()
                 .enumerate()
-                .map(|(i, (summary, found))| FileReport { path: format!("f{i}.md"), summary, diagnostics: found })
+                .map(|(i, (summary, found))| FileReport { path: format!("f{i}.md"), summary, diagnostics: found, sentences: None })
                 .collect();
             let value = parsed(&reports);
             prop_assert_eq!(&value["schema_version"], &Value::from(2));
@@ -770,6 +834,7 @@ mod tests {
             path: "f.md".to_owned(),
             summary,
             diagnostics: &[],
+            sentences: None,
         }])
     }
 
@@ -802,7 +867,7 @@ mod tests {
         #[test]
         fn the_document_names_its_aggregate(s in any_file_summary(), p90 in any::<bool>()) {
             let a = if p90 { Aggregate::P90 } else { Aggregate::Worst };
-            let report = FileReport { path: "f.md".to_owned(), summary: &s, diagnostics: &[] };
+            let report = FileReport { path: "f.md".to_owned(), summary: &s, diagnostics: &[], sentences: None };
             let value = parsed_as(a, &[report]);
             prop_assert_eq!(&value["aggregate"], &Value::from(a.label()));
             prop_assert_eq!(&value["schema_version"], &Value::from(2));
@@ -823,7 +888,7 @@ mod tests {
             let summary = summarize_run(&files, a);
             let reports: Vec<FileReport<'_>> = files
                 .iter()
-                .map(|f| FileReport { path: f.path.to_owned(), summary: f.summary, diagnostics: &[] })
+                .map(|f| FileReport { path: f.path.to_owned(), summary: f.summary, diagnostics: &[], sentences: None })
                 .collect();
             let value: Value = serde_json::from_str(&document(a, &reports, summary.as_ref()).unwrap()).unwrap();
             let in_document = &value["run"];
@@ -833,6 +898,174 @@ mod tests {
                 prop_assert_eq!(&in_document["files"], &Value::from(run.len()));
                 metrics_law_with(&in_document["metrics"], &r.metrics, &run_places())?;
             }
+        }
+    }
+
+    /// The rows of `source`'s analysis `file` under `t`.
+    fn rows_of(source: &str, file: &FileAnalysis, t: &Thresholds) -> Vec<SentenceRow> {
+        let units = locate_units(source, file).unwrap();
+        sentence_rows(file, &units.sentences, t)
+    }
+
+    /// The document of one file `f.md` with `summary`, and `sentences` as given.
+    fn sentence_document(summary: &FileSummary, sentences: Option<&[SentenceRow]>) -> Value {
+        parsed(&[FileReport {
+            path: "f.md".to_owned(),
+            summary,
+            diagnostics: &[],
+            sentences,
+        }])
+    }
+
+    /// The 18 keys of a sentence object (Definitions, *Sentence values*).
+    const SENTENCE_KEYS: [&str; 18] = [
+        "column",
+        "complex_words",
+        "end_column",
+        "end_line",
+        "flags",
+        "flesch_kincaid_grade",
+        "flesch_reading_ease",
+        "gunning_fog",
+        "line",
+        "mean_dependency_distance",
+        "nominalization_ratio",
+        "nominalizations",
+        "passives",
+        "center_embedding",
+        "subordinate_clauses",
+        "syllables",
+        "tree_depth",
+        "words",
+    ];
+
+    /// The object the Definitions give a row: a number, or `null` when absent; a parsed
+    /// sentence's center-embedding `none` is 0.
+    fn expected_sentence(row: &SentenceRow) -> Value {
+        let scores = row.readability.ok();
+        let syntax = row.syntax.ok();
+        json!({
+            "line": row.span.start.line(),
+            "column": row.span.start.column(),
+            "end_line": row.span.end.line(),
+            "end_column": row.span.end.column(),
+            "words": row.counts.words,
+            "syllables": row.counts.syllables,
+            "complex_words": row.counts.complex_words,
+            "flesch_reading_ease": scores.map(|r| r.flesch_reading_ease),
+            "flesch_kincaid_grade": scores.map(|r| r.flesch_kincaid_grade),
+            "gunning_fog": scores.map(|r| r.gunning_fog),
+            "nominalizations": row.nominalizations.nominalizations,
+            "nominalization_ratio": row.nominalizations.ratio(),
+            "mean_dependency_distance": syntax.and_then(|x| x.mean_dependency_distance.ok()),
+            "tree_depth": syntax.map(|x| x.tree_depth),
+            "subordinate_clauses": syntax.map(|x| x.subordinate_clauses),
+            "center_embedding": syntax.map(|x| x.center_embedding.unwrap_or(0)),
+            "passives": syntax.map(|x| x.passives),
+            "flags": row.flags,
+        })
+    }
+
+    proptest! {
+        /// Given a synthetic analysis under any thresholds and its rows
+        /// When the JSON document is written with them as the file's `sentences`
+        /// Then the array holds one object per row in order, each with the 18 keys and the
+        /// row's values, and the summed counts give the file's scores within 1e-9 and the file's
+        /// nominalizations (M8 c7)
+        #[test]
+        fn sentence_objects_hold_their_rows(f0 in any_file_analysis(), t in any_thresholds()) {
+            let f = with_flags(f0, &t);
+            let src = source_for(&f);
+            let rows = rows_of(&src, &f, &t);
+            let summary = summarize(&src, SourceFormat::Markdown, &f, Aggregate::Worst).unwrap();
+            let value = sentence_document(&summary, Some(&rows));
+            let objects = value["files"][0]["sentences"].as_array().cloned().unwrap_or_default();
+            prop_assert_eq!(objects.len(), rows.len());
+            for (object, row) in objects.iter().zip(&rows) {
+                let mut keys = SENTENCE_KEYS.to_vec();
+                keys.sort_unstable();
+                prop_assert_eq!(sorted_keys(object), keys);
+                prop_assert_eq!(object, &expected_sentence(row));
+            }
+            let sum = |key: &str| -> usize {
+                objects.iter().filter_map(|o| o[key].as_u64()).map(|n| n as usize).sum()
+            };
+            if !rows.is_empty() {
+                let whole = readability(SurfaceCounts {
+                    words: sum("words"),
+                    sentences: rows.len(),
+                    syllables: sum("syllables"),
+                    complex_words: sum("complex_words"),
+                });
+                let (got, expected) = (whole.unwrap(), summary.readability.unwrap());
+                prop_assert!((got.flesch_reading_ease - expected.flesch_reading_ease).abs() <= 1e-9);
+                prop_assert!((got.flesch_kincaid_grade - expected.flesch_kincaid_grade).abs() <= 1e-9);
+                prop_assert!((got.gunning_fog - expected.gunning_fog).abs() <= 1e-9);
+            }
+            prop_assert_eq!(sum("nominalizations"), summary.nominalizations.nominalizations);
+        }
+
+        /// Given any summary and no rows given
+        /// When the JSON document is written
+        /// Then the file object has the key `sentences`, and it is null, and the schema version
+        /// is still 2 (M8 c7)
+        #[test]
+        fn sentences_is_null_unless_given(s in any_file_summary()) {
+            let value = sentence_document(&s, None);
+            let file = value["files"][0].as_object().unwrap();
+            prop_assert!(file.contains_key("sentences"));
+            prop_assert_eq!(&file["sentences"], &Value::Null);
+            prop_assert_eq!(&value["schema_version"], &Value::from(2));
+        }
+    }
+
+    /// Given `tests/fixtures/sample.md` without a parser
+    /// When its JSON document is written with its rows
+    /// Then the first sentence's object is the delta's illustration, exactly (M8 c7)
+    #[test]
+    fn the_samples_first_sentence_is_the_deltas_illustration() {
+        let source = include_str!("../tests/fixtures/sample.md");
+        let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
+        let (summary, _) = measured(source, &THRESHOLDS);
+        let rows = rows_of(source, &file, &THRESHOLDS);
+        let value = sentence_document(&summary, Some(&rows));
+        assert_eq!(
+            value["files"][0]["sentences"].as_array().map(Vec::len),
+            Some(4)
+        );
+        assert_eq!(
+            value["files"][0]["sentences"][0],
+            json!({"line": 7, "column": 1, "end_line": 7, "end_column": 110, "words": 13,
+                "syllables": 33, "complex_words": 6, "flesch_reading_ease": -21.11384615384611,
+                "flesch_kincaid_grade": 19.43384615384615, "gunning_fog": 23.661538461538463,
+                "nominalizations": 1, "nominalization_ratio": 0.07692307692307693,
+                "mean_dependency_distance": null, "tree_depth": null,
+                "subordinate_clauses": null, "center_embedding": null, "passives": null,
+                "flags": []})
+        );
+    }
+
+    /// Given a sentence parsed with no content dependency and no center-embedding
+    /// When its JSON object is written
+    /// Then its center-embedding is 0 and its mean dependency distance null, while its depth,
+    /// clauses and passives are numbers (M8 c7)
+    #[test]
+    fn a_parsed_sentence_without_embedding_is_0() {
+        let source = "The cat.";
+        let file = crate::analysis::analyze_parsed(
+            source,
+            SourceFormat::Markdown,
+            &THRESHOLDS,
+            &mut ProjectedRoots,
+        )
+        .unwrap();
+        let (summary, _) = measured(source, &THRESHOLDS);
+        let rows = rows_of(source, &file, &THRESHOLDS);
+        let object = &sentence_document(&summary, Some(&rows))["files"][0]["sentences"][0];
+        assert_eq!(object["center_embedding"], 0);
+        assert_eq!(object["mean_dependency_distance"], Value::Null);
+        for key in ["tree_depth", "subordinate_clauses", "passives"] {
+            assert!(object[key].is_u64(), "{key}: {object}");
         }
     }
 
@@ -850,6 +1083,7 @@ mod tests {
                 path: "passages.md".to_owned(),
                 summary: &summary,
                 diagnostics: &[],
+                sentences: None,
             };
             parsed_as(a, &[report])
         };
