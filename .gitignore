@@ -9,3 +9,4 @@ __pycache__/
 .sdd/
 # UD models are downloaded, never committed (license: see README).
 /models/
+.worktrees/
