@@ -6,9 +6,9 @@
 use std::ops::Range;
 use std::path::Path;
 
-use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Thresholds};
+use crate::analysis::{Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax};
 use crate::block::Block;
-use crate::diagnostic::{FlagMessage, flag_messages};
+use crate::diagnostic::flag_names;
 use crate::nominalization::NominalizationCount;
 use crate::passage::{Passage, passages};
 use crate::position::{LineIndex, Position, PositionError};
@@ -287,12 +287,9 @@ pub struct RowSyntax {
 }
 
 /// A row per sentence of `file`; `located[i]` is where its `i`-th sentence lies
-/// (`LocatedUnits.sentences`).
-pub fn sentence_rows(
-    file: &FileAnalysis,
-    located: &[Span],
-    thresholds: &Thresholds,
-) -> Vec<SentenceRow> {
+/// (`LocatedUnits.sentences`). The flags are the analysis's own, already judged under its
+/// thresholds, so a row needs no thresholds of its own.
+pub fn sentence_rows(file: &FileAnalysis, located: &[Span]) -> Vec<SentenceRow> {
     file.sentences
         .iter()
         .zip(located)
@@ -302,7 +299,7 @@ pub fn sentence_rows(
             readability: sentence.readability.ok_or(Absence::NoWords),
             nominalizations: sentence.nominalizations,
             syntax: sentence.syntax.parsed_or_absence().map(row_syntax),
-            flags: distinct_names(&flag_messages(sentence, thresholds)),
+            flags: distinct_names(flag_names(sentence)),
         })
         .collect()
 }
@@ -317,14 +314,14 @@ fn row_syntax(syntax: &SentenceSyntax) -> RowSyntax {
     }
 }
 
-fn distinct_names(flags: &[FlagMessage]) -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = Vec::new();
-    for flag in flags {
-        if !names.contains(&flag.name) {
-            names.push(flag.name);
+fn distinct_names(names: Vec<&'static str>) -> Vec<&'static str> {
+    let mut distinct: Vec<&'static str> = Vec::new();
+    for name in names {
+        if !distinct.contains(&name) {
+            distinct.push(name);
         }
     }
-    names
+    distinct
 }
 
 /// Which columns a sentence table has: decided once per run from whether a parser was loaded.
@@ -2449,9 +2446,9 @@ mod tests {
 
         // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
         #[allow(clippy::unwrap_used)]
-        fn rows_of(source: &str, file: &FileAnalysis, t: &Thresholds) -> Vec<SentenceRow> {
+        fn rows_of(source: &str, file: &FileAnalysis) -> Vec<SentenceRow> {
             let units = locate_units(source, file).unwrap();
-            sentence_rows(file, &units.sentences, t)
+            sentence_rows(file, &units.sentences)
         }
 
         // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
@@ -2518,7 +2515,7 @@ mod tests {
             #[test]
             fn rows_are_the_documents_sentences(d in markdown_document(), t in any_thresholds()) {
                 let f = crate::analysis::analyze(&d, SourceFormat::Markdown, &t);
-                let rows = rows_of(&d, &f, &t);
+                let rows = rows_of(&d, &f);
                 let s = summary_of(&d, &f, Aggregate::Worst);
                 let index = LineIndex::new(&d);
                 prop_assert_eq!(rows.len(), s.counts.sentences);
@@ -2557,7 +2554,7 @@ mod tests {
             fn rows_flag_what_check_reports(f0 in any_file_analysis(), t in any_thresholds()) {
                 let f = with_flags(f0, &t);
                 let src = source_for(&f);
-                let rows = rows_of(&src, &f, &t);
+                let rows = rows_of(&src, &f);
                 prop_assert_eq!(rows.len(), f.sentences.len());
                 flags_are_the_diagnostics(&src, &f, &t, &rows)?;
                 for (row, sentence) in rows.iter().zip(&f.sentences) {
@@ -2584,7 +2581,7 @@ mod tests {
             fn a_center_embedding_value_and_its_flag_go_together(f0 in any_file_analysis()) {
                 let f = with_flags(f0, &DEFAULTS);
                 let src = source_for(&f);
-                let rows = rows_of(&src, &f, &DEFAULTS);
+                let rows = rows_of(&src, &f);
                 for row in &rows {
                     let flagged = row.flags.contains(&"CenterEmbedding");
                     let valued = row.syntax.is_ok_and(|x| x.center_embedding.is_some());
@@ -2637,7 +2634,7 @@ mod tests {
             fn the_hardest_row_is_the_files_worst(f0 in any_file_analysis()) {
                 let f = with_flags(f0, &DEFAULTS);
                 let src = source_for(&f);
-                let rows = rows_of(&src, &f, &DEFAULTS);
+                let rows = rows_of(&src, &f);
                 let w = summary_of(&src, &f, Aggregate::Worst).worst_sentences;
                 let any_parsed = rows.iter().any(|r| r.syntax.is_ok());
                 let parsed = |pick: fn(&RowSyntax) -> Option<usize>| -> Vec<Option<usize>> {
@@ -2670,7 +2667,7 @@ mod tests {
             #[test]
             fn one_sentence_is_its_files_scores(d in one_sentence()) {
                 let f = crate::analysis::analyze(&d, SourceFormat::Markdown, &DEFAULTS);
-                let rows = rows_of(&d, &f, &DEFAULTS);
+                let rows = rows_of(&d, &f);
                 let s = summary_of(&d, &f, Aggregate::Worst);
                 prop_assert_eq!(rows.len(), 1);
                 let row = &rows[0];
@@ -2698,7 +2695,7 @@ mod tests {
         #[test]
         fn the_examples_row_holds_its_parse_values() {
             let f = parsed_with(EXAMPLE_TEXT, &mut example_parser());
-            let rows = rows_of(EXAMPLE_TEXT, &f, &DEFAULTS);
+            let rows = rows_of(EXAMPLE_TEXT, &f);
             assert_eq!(rows.len(), 1);
             let row = &rows[0];
             assert_eq!(row.counts.words, 13);
@@ -2738,7 +2735,7 @@ mod tests {
                 });
                 x.flags = syntactic_flags(&x.metrics, &DEFAULTS);
             }
-            let rows = rows_of(EXAMPLE_TEXT, &f, &DEFAULTS);
+            let rows = rows_of(EXAMPLE_TEXT, &f);
             assert_eq!(
                 rows[0].syntax.ok().map(|x| x.center_embedding),
                 Some(Some(9))
@@ -2758,10 +2755,7 @@ mod tests {
             let long = parsed_with(text, &mut EveryTooLong);
             let flat = parsed_with(text, &mut ProjectedRoots);
             let syntaxes = |f: &FileAnalysis| -> Vec<Result<RowSyntax, Absence>> {
-                rows_of(text, f, &DEFAULTS)
-                    .into_iter()
-                    .map(|r| r.syntax)
-                    .collect()
+                rows_of(text, f).into_iter().map(|r| r.syntax).collect()
             };
             assert_eq!(syntaxes(&none), vec![Err(Absence::NoParse); 2]);
             assert_eq!(syntaxes(&long), vec![Err(Absence::TooLongForTheModel); 2]);
@@ -2865,7 +2859,7 @@ mod tests {
                 t in any_thresholds(),
             ) {
                 let f = with_flags(f0, &t);
-                let rows = rows_of(&source_for(&f), &f, &t);
+                let rows = rows_of(&source_for(&f), &f);
                 for columns in BOTH {
                     let headers = sentence_headers(columns);
                     let mut grid: Vec<Vec<String>> =
@@ -2893,7 +2887,7 @@ mod tests {
         #[test]
         fn the_examples_row_is_criterion_9s() {
             let f = parsed_with(EXAMPLE_TEXT, &mut example_parser());
-            let rows = rows_of(EXAMPLE_TEXT, &f, &DEFAULTS);
+            let rows = rows_of(EXAMPLE_TEXT, &f);
             assert_eq!(
                 render_sentences(&rows, SentenceColumns::WithSyntax),
                 "  sentence  words  FRE     FKGL   Fog    nominalizations  MDD   depth  clauses  center-embedding  passives  flags\n  1:1       13     -21.11  19.43  23.66  1                2.67  4      1        8                 0         CenterEmbedding"
@@ -2916,7 +2910,7 @@ mod tests {
                 &mut example_parser(),
             )
             .unwrap();
-            let rows = rows_of(EXAMPLE_TEXT, &f, &t);
+            let rows = rows_of(EXAMPLE_TEXT, &f);
             let line = render_sentences(&rows, SentenceColumns::WithSyntax);
             assert!(line.ends_with("DeepTree, CenterEmbedding"), "{line}");
         }
@@ -2932,7 +2926,7 @@ mod tests {
             )]);
             let f = parsed_with(PASSIVE_TEXT, &mut parser);
             let expected = f.sentences[0].syntax.parsed().map(|x| x.passives.len());
-            let rows = rows_of(PASSIVE_TEXT, &f, &DEFAULTS);
+            let rows = rows_of(PASSIVE_TEXT, &f);
             assert!(expected.is_some_and(|n| n > 0));
             assert_eq!(rows[0].syntax.ok().map(|x| x.passives), expected);
         }

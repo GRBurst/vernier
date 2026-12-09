@@ -902,9 +902,9 @@ mod tests {
     }
 
     /// The rows of `source`'s analysis `file` under `t`.
-    fn rows_of(source: &str, file: &FileAnalysis, t: &Thresholds) -> Vec<SentenceRow> {
+    fn rows_of(source: &str, file: &FileAnalysis) -> Vec<SentenceRow> {
         let units = locate_units(source, file).unwrap();
-        sentence_rows(file, &units.sentences, t)
+        sentence_rows(file, &units.sentences)
     }
 
     /// The document of one file `f.md` with `summary`, and `sentences` as given.
@@ -976,7 +976,7 @@ mod tests {
         fn sentence_objects_hold_their_rows(f0 in any_file_analysis(), t in any_thresholds()) {
             let f = with_flags(f0, &t);
             let src = source_for(&f);
-            let rows = rows_of(&src, &f, &t);
+            let rows = rows_of(&src, &f);
             let summary = summarize(&src, SourceFormat::Markdown, &f, Aggregate::Worst).unwrap();
             let value = sentence_document(&summary, Some(&rows));
             let objects = value["files"][0]["sentences"].as_array().cloned().unwrap_or_default();
@@ -1027,7 +1027,7 @@ mod tests {
         let source = include_str!("../tests/fixtures/sample.md");
         let file = analyze(source, SourceFormat::Markdown, &THRESHOLDS);
         let (summary, _) = measured(source, &THRESHOLDS);
-        let rows = rows_of(source, &file, &THRESHOLDS);
+        let rows = rows_of(source, &file);
         let value = sentence_document(&summary, Some(&rows));
         assert_eq!(
             value["files"][0]["sentences"].as_array().map(Vec::len),
@@ -1060,7 +1060,7 @@ mod tests {
         )
         .unwrap();
         let (summary, _) = measured(source, &THRESHOLDS);
-        let rows = rows_of(source, &file, &THRESHOLDS);
+        let rows = rows_of(source, &file);
         let object = &sentence_document(&summary, Some(&rows))["files"][0]["sentences"][0];
         assert_eq!(object["center_embedding"], 0);
         assert_eq!(object["mean_dependency_distance"], Value::Null);

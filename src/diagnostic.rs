@@ -287,6 +287,19 @@ fn center_embedding_lines(syntax: &SentenceSyntax) -> Vec<String> {
     }
 }
 
+/// The names of a sentence's flags, in the order `flag_messages` gives them. Needs no thresholds:
+/// a name never depends on them.
+pub fn flag_names(sentence: &SentenceAnalysis) -> Vec<&'static str> {
+    let surface = sentence.flags.iter().map(|flag| surface_name(*flag));
+    let syntactic = sentence
+        .syntax
+        .parsed()
+        .into_iter()
+        .flat_map(|syntax| syntax.flags.iter())
+        .map(syntactic_name);
+    surface.chain(syntactic).collect()
+}
+
 /// The messages of a sentence's flags: its surface flags, then its syntactic flags.
 pub fn flag_messages(sentence: &SentenceAnalysis, thresholds: &Thresholds) -> Vec<FlagMessage> {
     let surface = sentence
@@ -302,6 +315,21 @@ pub fn flag_messages(sentence: &SentenceAnalysis, thresholds: &Thresholds) -> Ve
     surface.chain(syntactic).collect()
 }
 
+fn surface_name(flag: Flag) -> &'static str {
+    match flag {
+        Flag::LongSentence => "LongSentence",
+    }
+}
+
+fn syntactic_name(flag: &SyntacticFlag) -> &'static str {
+    match flag {
+        SyntacticFlag::HighMdd { .. } => "HighMdd",
+        SyntacticFlag::DeepTree { .. } => "DeepTree",
+        SyntacticFlag::ClauseOverload { .. } => "ClauseOverload",
+        SyntacticFlag::CenterEmbedding(_) => "CenterEmbedding",
+    }
+}
+
 fn surface_message(
     flag: Flag,
     sentence: &SentenceAnalysis,
@@ -309,7 +337,7 @@ fn surface_message(
 ) -> FlagMessage {
     match flag {
         Flag::LongSentence => FlagMessage {
-            name: "LongSentence",
+            name: surface_name(flag),
             message: format!(
                 "sentence has {} words (max {})",
                 sentence.counts.words, thresholds.max_sentence_len
@@ -320,9 +348,10 @@ fn surface_message(
 }
 
 fn syntactic_message(flag: &SyntacticFlag, thresholds: &Thresholds) -> FlagMessage {
+    let name = syntactic_name(flag);
     match flag {
         SyntacticFlag::HighMdd { mdd } => FlagMessage {
-            name: "HighMdd",
+            name,
             message: format!(
                 "mean dependency distance {mdd:.2} (max {:.2})",
                 thresholds.max_mdd
@@ -330,7 +359,7 @@ fn syntactic_message(flag: &SyntacticFlag, thresholds: &Thresholds) -> FlagMessa
             help: HIGH_MDD_HELP,
         },
         SyntacticFlag::DeepTree { depth } => FlagMessage {
-            name: "DeepTree",
+            name,
             message: format!(
                 "dependency tree depth {depth} edges (max {})",
                 thresholds.max_tree_depth
@@ -338,7 +367,7 @@ fn syntactic_message(flag: &SyntacticFlag, thresholds: &Thresholds) -> FlagMessa
             help: DEEP_TREE_HELP,
         },
         SyntacticFlag::ClauseOverload { clauses } => FlagMessage {
-            name: "ClauseOverload",
+            name,
             message: format!(
                 "{clauses} subordinate clauses (max {})",
                 thresholds.max_clauses
@@ -346,7 +375,7 @@ fn syntactic_message(flag: &SyntacticFlag, thresholds: &Thresholds) -> FlagMessa
             help: CLAUSE_OVERLOAD_HELP,
         },
         SyntacticFlag::CenterEmbedding(e) => FlagMessage {
-            name: "CenterEmbedding",
+            name,
             message: format!(
                 "subject \"{}\" separated from verb \"{}\" by {} words",
                 e.subject, e.verb, e.words_between
@@ -944,6 +973,19 @@ mod tests {
                     let listed = lines[4..].iter().filter(|l| l.contains("(CenterEmbedding)")).count();
                     prop_assert_eq!(listed, embedded, "{:?}", lines);
                 }
+            }
+        }
+
+        /// Given generated documents analyzed under a limit of 0 words, so every sentence is flagged
+        /// When each sentence's flag names are read
+        /// Then they are the names of its flag messages, in the same order
+        #[test]
+        fn flag_names_are_the_names_of_the_flag_messages(doc in document()) {
+            let t = Thresholds { max_sentence_len: 0, ..THRESHOLDS };
+            let file = analyze(&doc, SourceFormat::Markdown, &t);
+            for sentence in &file.sentences {
+                let names: Vec<&str> = flag_messages(sentence, &t).iter().map(|m| m.name).collect();
+                prop_assert_eq!(flag_names(sentence), names);
             }
         }
 

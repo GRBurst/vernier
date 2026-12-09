@@ -364,7 +364,7 @@ fn examine<P: SentenceParser>(
         summary,
         diagnostics,
         too_long: too_long(source, &analysis).map_err(ExamineError::Locate)?,
-        rows: sentence_rows(&analysis, &units.sentences, &thresholds),
+        rows: sentence_rows(&analysis, &units.sentences),
         units,
         analysis,
     })

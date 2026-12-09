@@ -585,7 +585,7 @@ fn expected_sentence_table(path: &Path) -> String {
     let source = std::fs::read_to_string(path).unwrap();
     let analysis = analyze(&source, SourceFormat::from_path(path), &THRESHOLDS);
     let units = locate_units(&source, &analysis).unwrap();
-    let rows = sentence_rows(&analysis, &units.sentences, &THRESHOLDS);
+    let rows = sentence_rows(&analysis, &units.sentences);
     format!("{}\n", render_sentences(&rows, SentenceColumns::Surface))
 }
 
