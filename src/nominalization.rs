@@ -222,6 +222,26 @@ mod tests {
         }
     }
 
+    /// Given the candidates that the same research judged real nominalizations (distant → distance,
+    /// evident → evidence, dense → density, refer → reference)
+    /// When each and its plural are checked through the surface lemma
+    /// Then each still counts: the stoplist must not swallow them
+    #[test]
+    fn measured_real_nominalizations_stay_counted() {
+        let stoplist = Stoplist::committed();
+        for form in [
+            "distance",
+            "distances",
+            "evidence",
+            "density",
+            "densities",
+            "reference",
+            "references",
+        ] {
+            assert!(is_nominalization(&surface_lemma(form), &stoplist), "{form}");
+        }
+    }
+
     /// Given parsed tokens: a `VERB` `commission`, a `NOUN` `decisions` with lemma `decision`, a
     /// `NOUN` `cities` with the stoplisted lemma `city`, and a `NOUN` `motions` lemma `motion`
     /// When nominalizations are counted from the parse
