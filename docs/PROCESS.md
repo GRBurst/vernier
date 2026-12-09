@@ -94,6 +94,7 @@ After a spec is approved, a change is written as `docs/specs/<NNN>-<slug>/histor
 ````
 
 A delta runs phases 1–7 like a spec. At **fold-back**, the approved delta's blocks replace the spec's text in one commit and its status becomes `FOLDED`; a delta replaced by another becomes `SUPERSEDED by delta-<SSS>`. Deltas are never deleted.
+`just spec-check` checks a delta's form: title, `**Target:**`, `**Status:**` (`PROPOSED`, `APPROVED` after Spec-Approval, `FOLDED`, `SUPERSEDED by delta-<SSS>`), `## Why`, `## Evidence`, at least one non-empty `## MODIFIED`, `## ADDED` or `## REMOVED` block, and the milestone and criterion rules on the prose inside; it refuses a paragraph or fenced block that occurs twice in a delta or a spec, but does not compare a fold with its delta (audit 032).
 
 ## ADRs
 
