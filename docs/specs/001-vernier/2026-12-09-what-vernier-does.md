@@ -46,6 +46,10 @@ Without a model, vernier prints one notice and shows the model-only metrics as `
 
 Your stated goal: diagnose the whole document. An average hides one terrible paragraph in a good file. So by default the table shows the **worst** value, where it starts, and the whole-file value beside it. `--aggregate p90` shows the 90th percentile instead (a robust "typical bad" value). There is no mean, because it matches the whole-file value almost exactly. Readability scores use ~100-word passages rather than single sentences, because the formulas are unreliable on one short sentence (research: `2026-12-08-vernier-open-questions-answered.md`).
 
+## Per-sentence rows
+
+Because the main output is the whole document, a row per sentence is an opt-in addition: `analyze --sentences` prints, after each file's table, one row per sentence with its position, word count, its own readability scores, nominalizations and the rules it breaks (with a model also the syntactic values). A sentence's own scores can read harder than the file's worst value, since that one is taken over passages of about 100 words. Without the flag nothing changes, and `check` does not take it.
+
 ## What it looks like
 
 `vernier analyze tests/fixtures/long.md` (no model):
@@ -98,6 +102,7 @@ Formats: `text` (as above, colour on a terminal), `compact` (`path:line:col: …
 - **M5**: compiler-style diagnostics, three output formats, `check` exit codes, CI example.
 - **M6**: worst value + position + whole-file value per metric; ~100-word passages; JSON v2.
 - **M7**: `--aggregate worst|p90`, the run summary over several files, `check`'s per-file and run lines.
+- **M8**: `analyze --sentences`, a row per sentence after each file's table, and a `sentences` array in JSON.
 
 ## Known limits
 
