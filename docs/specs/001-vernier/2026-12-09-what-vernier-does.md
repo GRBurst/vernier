@@ -80,7 +80,7 @@ run: worst sentence length 30 at tests/fixtures/long.md:3:20 (max 25)
 
 ## Rules and exit codes (`check`)
 
-Five rules, each with a default you can change: sentence length > 25 words, mean dependency distance, tree depth, clause count, and any center-embedding. The last four need a model.
+Five rules, each with a default you can change: sentence length > 25 words, mean dependency distance > 3.0, tree depth > 5, subordinate clauses > 2, and any center-embedding. The last four need a model.
 
 - Exit **0**: nothing flagged.
 - Exit **1**: at least one flagged sentence.
