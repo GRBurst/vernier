@@ -38,7 +38,7 @@ This is the verbatim output of this command (2026-12-08), run on a file `docs/ar
 - Two commands: `vernier analyze <FILE>...` (report) and `vernier check <FILE>...` (lint, exit code).
 - Syntactic metrics need a model (see Definitions) supplied by the user with `--model-path`, and ONNX Runtime ≥ 1.17 as a shared library, loaded from `ORT_DYLIB_PATH` or else as `libonnxruntime.so` from the loader's path (M3b); without `--model-path` neither is needed.
 - The command line reports each file's metrics (see *File metrics*): for each passage or sentence metric, the value and position of the file's worst passage or sentence (or, with `analyze --aggregate p90`, its 90th percentile), and the whole-file value beside it where the metric has one; the same over all files of a run of two or more (see *Run metrics*); and a diagnostic for every sentence that breaks a rule, after which `check`'s text names the worst value of each rule a file or the run breaks.
-  The per-sentence values (surface scores, nominalization ratio, passive constructions with their positions, syntactic metrics) are library API (`analysis::analyze`, `analysis::analyze_parsed`); the command line shows a sentence's values only as the worst or 90th-percentile value of a sentence metric or in its diagnostic.
+  The per-sentence values (surface scores, nominalization ratio, passive constructions with their positions, syntactic metrics) are library API (`analysis::analyze`, `analysis::analyze_parsed`); `analyze --sentences` prints a row of them per sentence, with the passive constructions as a count whose positions stay library API (see *Sentence values*, M8), and otherwise the command line shows a sentence's values only as the worst or 90th-percentile value of a sentence metric or in its diagnostic.
 
 **Non-Goals:**
 
@@ -47,13 +47,17 @@ This is the verbatim output of this command (2026-12-08), run on a file `docs/ar
 - THE tool SHALL NOT rewrite the user's text; suggestions are fixed advice per rule (M5 criterion 9), never generated sentences.
 - THE tool SHALL NOT read a configuration file in this spec; thresholds come from flags only.
 - THE tool SHALL NOT download a parser model in this spec; a model reaches the tool only through `--model-path`.
-- THE `analyze` command SHALL NOT print a table row per sentence (BACKLOG 12).
 - THE `check` command SHALL NOT gain rules on surface scores; it keeps its five rules.
 - THE tool SHALL NOT use the sentence or the paragraph as the unit of the worst or 90th-percentile FRE, FKGL, Fog or nominalization ratio; their unit is the passage (Definitions), which may be one sentence.
 - THE tool SHALL NOT offer a mean aggregate; the whole-file value stands for a file's average, from which the sentence mean barely differs.
 - THE tool SHALL NOT print a fixed percentile column; the 90th percentile is shown only through `analyze --aggregate p90`.
-- THE tool SHALL NOT report the passive count of a file's worst sentence or passage; passive voice stays the file's count, with the parsed sentences that hold one.
+- THE tool SHALL NOT report the passive count of a file's worst sentence or passage; passive voice stays the file's count, with the parsed sentences that hold one. The rows of `analyze --sentences` show every parsed sentence's own count (M8), not a worst.
 - THE `check` command SHALL NOT print its worst-value lines (M7 criteria 6 and 7) in the `compact` format, whose every line is a diagnostic; its JSON carries the file and run metrics instead (M6 criterion 7, M7 criterion 4).
+- THE `check` command SHALL NOT print sentence rows; `--sentences` belongs to `analyze` (M8 criterion 1).
+- THE sentence table SHALL NOT be sorted, filtered or cut short: every sentence gets a row, in source order, and no row is left out for its values.
+- THE tool SHALL NOT print a row per passage, nor a sentence table for a run.
+- THE sentence table SHALL NOT be fitted to the terminal's width; like the file and run tables, it is as wide as its cells.
+- THE sentence table SHALL NOT show the sentence's text; a row names its sentence by position, as a diagnostic's `-->` line does. (Clarified by the user on 2026-12-09, Q2: the recommended answer.)
 
 **Provenance:**
 
@@ -76,6 +80,7 @@ This is the verbatim output of this command (2026-12-08), run on a file `docs/ar
 - Clarified and approved by the user on 2026-09-30 ([gates.md](gates.md), Clarification and Spec-Approval): the eight as-built choices marked after review are confirmed as built (Scope: per-sentence values are library API, the command line shows a sentence's values only in its diagnostic; M3a 2: several projected roots and MDD over content dependencies; M3a 4: depth from a projected root; M3a 5: content tokens only; M3a 6: subject before its head, a head of any part of speech, tokens with a letter or digit counted; M5 3: a file with a sentence that cannot be parsed or located is reported in no format).
   The user's goal, stated with the approval: vernier's main output is a diagnosis of the whole document, not per sentence; per-sentence output may come as an addition; and a document-level value should by default be the highest complexity found, not the average. The file metrics of this spec are whole-file values (see *File metrics*); the change to worst-case document values is BACKLOG item 11, to be specified as a delta.
 - Changed by [delta 001](history/delta-001-document-worst-case.md) (its open questions answered by the user on 2026-12-08, who delegated them to the evidence of [2026-12-08-vernier-open-questions-answered.md](2026-12-08-vernier-open-questions-answered.md) and [measurements/document-aggregates.md](measurements/document-aggregates.md); approved by the user on 2026-12-08): each file's metrics report the worst passage of about 100 words (FRE, FKGL, Fog, nominalization ratio) or the worst sentence (sentence length, syntactic metrics) with its position, beside the whole-file value; `analyze --aggregate p90` shows the 90th percentile instead; passive voice adds the parsed sentences holding one; a run of two or more files gets a run block; `check`'s text names each broken rule's worst value per file and per run. It carries out BACKLOG item 11, named in the Provenance entry of 2026-09-30; that entry stays as written.
+- Changed by [delta 002](history/delta-002-per-sentence-output.md) (approved by the user on 2026-12-09): `analyze --sentences` prints after each file's table a row per sentence with its own values (Definitions, *Sentence values*), and the JSON document gains a `sentences` array per file. It carries out BACKLOG item 12, the per-sentence addition the user named in the Provenance entry of 2026-09-30; that entry stays as written.
 - The license of the chosen model (M3b criterion 2): `ghotriw/roberta-base-english-ud-goeswith-onnx` (ONNX export of `KoichiYasuoka/roberta-base-english-ud-goeswith`) is declared MIT, but it is trained on UD English EWT and Atis (CC BY-SA 4.0) and on GUM, ParTUT and LinES (CC BY-NC-SA 4.0), so vernier treats it as non-commercial ([research/licenses.md](research/licenses.md)).
 
 ## Definitions
@@ -143,6 +148,23 @@ This is the verbatim output of this command (2026-12-08), run on a file `docs/ar
   A count that is never absent is the sum of the files' counts; a count that can be absent (`passives`, `sentences_with_passive`) is the sum over the files where it is present, and is absent (`no parse`) only when it is absent in every reported file, that is, when no sentence of the run was parsed.
   Each passage or sentence metric's worst or p90 value is taken over the candidates of all those files together (a passage never crosses files), and its position carries its unit's file path; each whole-run value is the whole-file formula over the files' summed counts (MDD: the summed distances over the summed content dependencies of all parsed sentences).
   Each run worst, p90 and whole-run value is absent with its reason, or `none`, under the conditions of *File metrics* taken over the run (for example `no sentences` when no file has a sentence, `none` for center-embedding when sentences were parsed but none has one).
+- **Sentence values:** the values `analyze --sentences` prints for one sentence (M8), each with its column header in the sentence table and its key in the JSON objects of a file's `sentences`; each is the sentence's own, computed from its counts and its parse alone, and its flags from the command's thresholds too.
+  An absent value reads `absent (<reason>)` in the table and is `null` in JSON.
+
+  | Column | JSON key | Value | Absent when (table reason) |
+  |---|---|---|---|
+  | `sentence` | `line`, `column`, and in JSON only `end_line`, `end_column` | the position of the sentence's first character, the one its diagnostic shows (M5 criterion 6), and the position just past its last character | never |
+  | `words` | `words`, and in JSON only `syllables`, `complex_words` | M2's counts of the sentence | never |
+  | `FRE`, `FKGL`, `Fog` | `flesch_reading_ease`, `flesch_kincaid_grade`, `gunning_fog` | M2's formulas over the sentence's counts, with sentences = 1 | never: a sentence has a word |
+  | `nominalizations` | `nominalizations`, and in JSON only `nominalization_ratio` | M4's count of the sentence (with its parse when it has one), and that count over its words | never |
+  | `MDD` | `mean_dependency_distance` | M3a's mean dependency distance of the sentence | not parsed (`no parse`, or `too long for the model`), or parsed without a content dependency (`no content dependency`) |
+  | `depth` | `tree_depth` | M3a's tree depth in edges | not parsed (reasons as for `MDD`) |
+  | `clauses` | `subordinate_clauses` | M3a's clause count | not parsed (reasons as for `MDD`) |
+  | `center-embedding` | `center_embedding` | the sentence's center-embedding value (Definitions, *Unit and candidates of a metric*); a parsed sentence without a center-embedding reads `none` in the table and 0 in JSON, as M6 criterion 7 writes a file without one (its `flags` then lack `CenterEmbedding`, which a center-embedding of distance 0 carries) | not parsed (reasons as for `MDD`) |
+  | `passives` | `passives` | M4's passive constructions in the sentence | not parsed (reasons as for `MDD`) |
+  | `flags` | `flags` | the names of the distinct flags the sentence carries under the command's thresholds, in the order of its diagnostic's flags (M5); `-` in the table and `[]` in JSON when it carries none | never |
+
+  A sentence's FRE, FKGL, Fog and nominalization ratio (JSON `nominalization_ratio`) are its own; the file's worst values of these metrics are over passages (M6), so a row can read harder than the file's worst.
 
 ## M1 — CLI skeleton and prose extractor (Status: DONE)
 <a id="M1"></a>
@@ -410,3 +432,62 @@ Let `analyze` show the 90th percentile in place of the worst value, report the w
 - README, in this commit: the `analyze` line gains `--aggregate worst|p90`, the run block and `check`'s file and run lines are named.
 - The intro example of spec.md (MODIFIED above) is re-run with the tested model on a file whose line 42 is M3a's example sentence; its output must equal the example, and the date after "verbatim output" becomes that of the run.
 - Tests that assert the whole output of an `analyze` run of several files, such as `analyze_prints_span_and_word_counts_per_file` in `tests/cli.rs`, are rewritten for the run block, as the delta's change, not to make code pass (A2).
+
+## M8 — Per-sentence rows (Status: DONE)
+<a id="M8"></a>
+
+Let `analyze --sentences` print a row per sentence with its own values after each file's table, and a `sentences` array per file in JSON.
+
+**Acceptance Criteria:**
+
+- [x] THE `analyze` command SHALL accept `--sentences`, a switch without a value, off by default, which `vernier analyze --help` lists; THE `check` command SHALL refuse `--sentences` as a usage error (M5 criterion 2).
+- [x] WHEN `--sentences` is given in the `text` or `compact` format, THE `analyze` command SHALL print, right after each reported file's table (M6 criterion 8) and before the next file's M1 line or the run block (M7 criterion 5), a sentence table: a header row and one row per sentence of the file, in source order, each holding that sentence's values (Definitions, *Sentence values*); the columns SHALL be laid out as M6 criterion 8 lays out the file table. The headers SHALL be `sentence`, `words`, `FRE`, `FKGL`, `Fog`, `nominalizations`, then `MDD`, `depth`, `clauses`, `center-embedding` and `passives` exactly when `--model-path` is given (for every file of the run, whatever its sentences), and last `flags`. A file without a sentence SHALL get the header row alone. (Clarified by the user on 2026-12-09, Q1: the recommended answer.)
+- [x] THE sentence table SHALL read: the position as `LINE:COL`; words, tree depth, subordinate clauses, center-embedding and passives as integers; FRE, FKGL, Fog and MDD with two decimals, rounded as M6 criterion 8 rounds; nominalizations as the count; center-embedding of a parsed sentence without one as `none`; an absent value as `absent (<reason>)`; flags as the names joined with `, `, or `-`.
+- [x] THE output of `analyze` with `--sentences`, its sentence tables taken out, SHALL equal byte for byte its output without `--sentences`, for every format but `json`, every `--aggregate` and every list of files; and the rows SHALL be the same under `--aggregate worst` and `--aggregate p90` (property test over generated documents).
+- [x] THE sentence rows of a file SHALL satisfy, without a model and with a test parser (property tests over generated documents): the number of rows equals the file's `sentences` count; the i-th row is at the i-th sentence's first character, which is the position that sentence's diagnostic shows when it is flagged; WHEN the file has a sentence, the mean of the rows' words equals the file's whole-file sentence length, and WHEN it has none, there is no row and that value is absent (`no sentences`); and the rows' flags are not `-` exactly for the sentences `check` reports a diagnostic for under the same thresholds and parser, naming the distinct `flags` of that diagnostic in their order.
+- [x] FOR sentence length, and for mean dependency distance, tree depth, subordinate clauses and center-embedding over the rows that have a value, THE hardest value over a file's rows SHALL equal the file's worst value of that metric (M6, the default aggregate), and WHEN that worst value has a position, the first row with that value SHALL be at it (for a center-embedding of distance 0: the first row whose `flags` hold `CenterEmbedding`, since a row reading `none` is 0 in JSON); WHEN no row has a value of such a metric, the file's worst value SHALL be absent with its reason of Definitions, *File metrics*, except that WHEN sentences were parsed but no row has a center-embedding, the file's worst center-embedding SHALL be `none` (property test with a test parser). FOR FRE, FKGL, Fog and the nominalization ratio no such equality SHALL be required: their worst value is over passages (M6), so a row may read harder than it; WHEN a file has exactly one sentence, that sentence's FRE, FKGL, Fog and nominalization ratio (JSON `nominalization_ratio`) SHALL equal the file's whole-file and worst values (property test); otherwise no equality is required.
+- [x] WHEN `--format json` is given, THE JSON document of M6 criterion 7 and M7 criterion 4 SHALL hold, in each file object, the key `sentences`, with `schema_version` still 2 and every other key unchanged: under `analyze --sentences` an array with one object per sentence, in source order, holding every JSON key of Definitions, *Sentence values* (a number, or `null` when absent; `flags` an array of names), and otherwise `null`, for `check` too. WHEN the file has a sentence, M2's formulas over the summed `words`, `syllables` and `complex_words` of a file's sentence objects, with sentences = their number, SHALL give the file's whole-file FRE, FKGL and Fog within 1e-9, and the summed `nominalizations` SHALL equal the file's `nominalizations` (property test).
+- [x] WHEN `tests/fixtures/sample.md` is analyzed with `--sentences` without a model, THE `analyze` command SHALL print exactly the lines below and, on stderr, M3b criterion 5's notice:
+
+  ```text
+  tests/fixtures/sample.md: 7 prose spans, 26 words
+    metric                    worst                  at   whole file
+    sentences                 -                      -    4
+    syllables                 -                      -    52
+    complex words             -                      -    7
+    Flesch Reading Ease       31.04                  7:1  31.04
+    Flesch-Kincaid Grade      10.55                  7:1  10.55
+    Gunning Fog               13.37                  7:1  13.37
+    sentence length           13                     7:1  6.50
+    mean dependency distance  absent (no parse)      -    absent (no parse)
+    tree depth                absent (no parse)      -    -
+    subordinate clauses       absent (no parse)      -    -
+    center-embedding          absent (no parse)      -    -
+    nominalization ratio      0.038 (1 of 26 words)  7:1  0.038 (1 of 26 words)
+    passive voice             -                      -    absent (no parse)
+    sentence  words  FRE     FKGL   Fog    nominalizations  flags
+    7:1       13     -21.11  19.43  23.66  1                -
+    9:3       7      103.04  0.63   2.80   0                -
+    10:3      3      34.59   9.18   14.53  0                -
+    12:3      3      62.79   5.25   1.20   0                -
+  ```
+
+  The file table's FRE 31.0375 and FKGL 10.545 are exact decimal ties, which the binary prints today as `31.04` and `10.55` (f64 31.037500000000023 and 10.545000000000002, above the tie in every term order tried); this criterion pins them as M6 criterion 8 already does and the implementation SHALL NOT change that table (criterion 4). Every value the rows render lies at least 0.07 of a unit in its last shown digit away from a rounding tie (the closest: FRE 103.0443 and FKGL 0.6257 at 9:3); with `--max-sentence-len 10` the row 7:1 SHALL read `LongSentence` under `flags`, and the rest of the output SHALL stay as above.
+- [x] WHEN `tests/fixtures/example.md` is analyzed with `--sentences` and the tested model (M3b; in `tests/model.rs`, gated by `VERNIER_TEST_MODEL` as in M3b criterion 4), THE sentence table SHALL read exactly:
+
+  ```text
+    sentence  words  FRE     FKGL   Fog    nominalizations  MDD   depth  clauses  center-embedding  passives  flags
+    1:1       13     -21.11  19.43  23.66  1                2.67  4      1        8                 0         CenterEmbedding
+  ```
+
+**Implementation Details:**
+
+- `cli.rs`: `AnalyzeArgs` gains the field `shows_sentences: bool` with `#[arg(long = "sentences")]`, so the switch stays `--sentences`; `check` has no such field, so clap refuses it, as it refuses `check --aggregate`.
+- A per-sentence row type built from `SentenceAnalysis`, its located span (`LocatedUnits.sentences` of M7) and its flag names from `diagnostic::flag_messages`, the function `check`'s diagnostics use, so the flags cell and the diagnostic cannot drift apart; whether the syntactic columns are shown is decided once per run, from whether a parser was loaded, not per file.
+- `summary.rs`: the table layout of M6 (`layout`, four columns) generalised to any number of columns, the M6 and M7 tables rendering unchanged; `render_sentences`.
+- `json.rs`: `FileReport` and `FileJson` gain `sentences: Option<…>`, serialised as `null` when `None`; the key set of `metrics` is unchanged.
+- `main.rs`: `Mode::Analyze` carries the switch; the sentence table is written after `render` in `print_report`.
+- Illustration, the first sentence of `tests/fixtures/sample.md` in JSON without a model: `{"line": 7, "column": 1, "end_line": 7, "end_column": 110, "words": 13, "syllables": 33, "complex_words": 6, "flesch_reading_ease": -21.11384615384611, "flesch_kincaid_grade": 19.43384615384615, "gunning_fog": 23.661538461538463, "nominalizations": 1, "nominalization_ratio": 0.07692307692307693, "mean_dependency_distance": null, "tree_depth": null, "subordinate_clauses": null, "center_embedding": null, "passives": null, "flags": []}`.
+- README, in this milestone's commit: the `analyze` line names `--sentences` and the `sentences` key.
+- No assertion of M1–M7 is expected to change: the default text and compact output is unchanged (criterion 4), and no test pins a file object's keys. The 9 `FileReport { … }` literals in tests (8 in `src/json.rs`, 1 in `tests/positions.rs`) gain `sentences: None`, a construction change, not a weakened assertion; a test that turns red anyway is rewritten as the delta's change and named in the plan (A2).
+- The milestone touches more than 5 files (`cli.rs`, `summary.rs`, `json.rs`, `main.rs`, `tests/cli.rs`, `tests/model.rs`, `tests/positions.rs`, README); its plan splits it into tasks of at most 5 files.

@@ -1,7 +1,7 @@
 # Delta 002 — Print a row per sentence under `analyze --sentences`
 
 **Target:** ../spec.md
-**Status:** APPROVED
+**Status:** FOLDED
 
 ## Why
 
