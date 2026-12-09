@@ -9,7 +9,8 @@ use vernier::cli::Cli;
 use vernier::diagnostic::{Style, diagnostics, render_text};
 use vernier::prose::SourceFormat;
 use vernier::summary::{
-    FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
+    FileSummary, LocatedUnits, RunFile, SentenceColumns, locate_units, render, render_run,
+    render_sentences, sentence_rows, summarize, summarize_run,
 };
 use vernier::worst::Aggregate;
 
@@ -480,6 +481,197 @@ fn analyze_prints_span_and_word_counts_per_file() {
         stdout,
         format!("{}\n{}\n", expected_line(&md), expected_line(&txt)) + &expected_run(&[&md, &txt])
     );
+}
+
+/// What `analyze --sentences` prints for `sample.md` without a model: delta 002 M8 criterion 8.
+const SAMPLE_WITH_SENTENCES: &str = "\
+         tests/fixtures/sample.md: 7 prose spans, 26 words\n\
+         \x20 metric                    worst                  at   whole file\n\
+         \x20 sentences                 -                      -    4\n\
+         \x20 syllables                 -                      -    52\n\
+         \x20 complex words             -                      -    7\n\
+         \x20 Flesch Reading Ease       31.04                  7:1  31.04\n\
+         \x20 Flesch-Kincaid Grade      10.55                  7:1  10.55\n\
+         \x20 Gunning Fog               13.37                  7:1  13.37\n\
+         \x20 sentence length           13                     7:1  6.50\n\
+         \x20 mean dependency distance  absent (no parse)      -    absent (no parse)\n\
+         \x20 tree depth                absent (no parse)      -    -\n\
+         \x20 subordinate clauses       absent (no parse)      -    -\n\
+         \x20 center-embedding          absent (no parse)      -    -\n\
+         \x20 nominalization ratio      0.038 (1 of 26 words)  7:1  0.038 (1 of 26 words)\n\
+         \x20 passive voice             -                      -    absent (no parse)\n\
+         \x20 sentence  words  FRE     FKGL   Fog    nominalizations  flags\n\
+         \x20 7:1       13     -21.11  19.43  23.66  1                -\n\
+         \x20 9:3       7      103.04  0.63   2.80   0                -\n\
+         \x20 10:3      3      34.59   9.18   14.53  0                -\n\
+         \x20 12:3      3      62.79   5.25   1.20   0                -\n";
+
+/// The same with `--max-sentence-len 10`: the row 7:1 reads `LongSentence`.
+const SAMPLE_WITH_SENTENCES_LONG_LIMIT: &str = "\
+         tests/fixtures/sample.md: 7 prose spans, 26 words\n\
+         \x20 metric                    worst                  at   whole file\n\
+         \x20 sentences                 -                      -    4\n\
+         \x20 syllables                 -                      -    52\n\
+         \x20 complex words             -                      -    7\n\
+         \x20 Flesch Reading Ease       31.04                  7:1  31.04\n\
+         \x20 Flesch-Kincaid Grade      10.55                  7:1  10.55\n\
+         \x20 Gunning Fog               13.37                  7:1  13.37\n\
+         \x20 sentence length           13                     7:1  6.50\n\
+         \x20 mean dependency distance  absent (no parse)      -    absent (no parse)\n\
+         \x20 tree depth                absent (no parse)      -    -\n\
+         \x20 subordinate clauses       absent (no parse)      -    -\n\
+         \x20 center-embedding          absent (no parse)      -    -\n\
+         \x20 nominalization ratio      0.038 (1 of 26 words)  7:1  0.038 (1 of 26 words)\n\
+         \x20 passive voice             -                      -    absent (no parse)\n\
+         \x20 sentence  words  FRE     FKGL   Fog    nominalizations  flags\n\
+         \x20 7:1       13     -21.11  19.43  23.66  1                LongSentence\n\
+         \x20 9:3       7      103.04  0.63   2.80   0                -\n\
+         \x20 10:3      3      34.59   9.18   14.53  0                -\n\
+         \x20 12:3      3      62.79   5.25   1.20   0                -\n";
+
+/// Given `tests/fixtures/sample.md` and no model
+/// When `vernier analyze --sentences tests/fixtures/sample.md` runs
+/// Then it prints delta 002 M8 criterion 8's lines exactly, the no-model notice on stderr, exit 0
+#[test]
+fn analyze_prints_the_samples_sentence_table_exactly() {
+    let out = vernier_in_the_crate(&["analyze", "--sentences", "tests/fixtures/sample.md"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), SAMPLE_WITH_SENTENCES);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("{NO_MODEL}\n")
+    );
+}
+
+/// Given `sample.md`, no model and `--max-sentence-len 10`
+/// When `vernier analyze --sentences` runs on it
+/// Then the output is criterion 8's, except that the row 7:1 (13 words) reads `LongSentence`
+/// under `flags`: the thresholds reach the rows
+#[test]
+fn a_long_sentence_limit_flags_its_row() {
+    let out = vernier_in_the_crate(&[
+        "analyze",
+        "--sentences",
+        "--max-sentence-len",
+        "10",
+        "tests/fixtures/sample.md",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        SAMPLE_WITH_SENTENCES_LONG_LIMIT
+    );
+}
+
+/// Given `sample.md` and no model
+/// When `vernier analyze --sentences --format compact` runs on it
+/// Then it prints what the text format prints, the sentence table included (delta 002 M8
+/// criterion 2: `text` or `compact`)
+#[test]
+fn analyze_prints_the_sentence_table_in_compact_too() {
+    let args = ["--sentences", "tests/fixtures/sample.md"];
+    let text = vernier_in_the_crate(&[&["analyze"], &args[..]].concat());
+    let compact = vernier_in_the_crate(&[&["analyze", "--format", "compact"], &args[..]].concat());
+    assert_eq!(String::from_utf8_lossy(&text.stdout), SAMPLE_WITH_SENTENCES);
+    assert_eq!(compact.stdout, text.stdout);
+    assert_eq!(compact.status.code(), Some(0));
+}
+
+/// The sentence table the library computes for a file analyzed without a parser, with its
+/// newline (delta 002 M8 criterion 2).
+// why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+#[allow(clippy::unwrap_used)]
+fn expected_sentence_table(path: &Path) -> String {
+    let source = std::fs::read_to_string(path).unwrap();
+    let analysis = analyze(&source, SourceFormat::from_path(path), &THRESHOLDS);
+    let units = locate_units(&source, &analysis).unwrap();
+    let rows = sentence_rows(&analysis, &units.sentences, &THRESHOLDS);
+    format!("{}\n", render_sentences(&rows, SentenceColumns::Surface))
+}
+
+/// Where the lines `block` start in `lines` at or after `from`, if they do.
+fn find_block(lines: &[&str], block: &[&str], from: usize) -> Option<usize> {
+    (from..lines.len()).find(|&at| lines[at..].starts_with(block))
+}
+
+/// Given lists of files, some unreadable, in `text` and `compact`, under `worst` and `p90`
+/// When `analyze` runs on each list with and without `--sentences`
+/// Then each readable file's sentence table follows that file's table directly (the line before
+/// it is the file table's last row, `passive voice`), in file order, and taking the tables out
+/// leaves exactly the output without `--sentences` (delta 002 M8 criteria 2 and 4)
+// why: a test; a missing table is a failure to report, not a typed outcome.
+#[allow(clippy::panic)]
+#[test]
+fn sentence_tables_sit_under_their_files_and_change_nothing_else() {
+    let [sample, long, passages, nominal, plain, example] = [
+        "sample.md",
+        "long.md",
+        "passages.md",
+        "nominal.md",
+        "plain.txt",
+        "example.md",
+    ]
+    .map(fixture);
+    let gone = missing();
+    let lists: [Vec<&Path>; 4] = [
+        vec![&sample],
+        vec![&sample, &long],
+        vec![&passages, &nominal, &plain],
+        vec![&gone, &example, &sample],
+    ];
+    for list in &lists {
+        for format in ["text", "compact"] {
+            for aggregate in ["worst", "p90"] {
+                let base = ["analyze", "--format", format, "--aggregate", aggregate];
+                let without = vernier(&base, list);
+                let with = vernier(&[&base[..], &["--sentences"]].concat(), list);
+                assert_eq!(with.status.code(), without.status.code());
+                let (with, without) = (
+                    String::from_utf8_lossy(&with.stdout).into_owned(),
+                    String::from_utf8_lossy(&without.stdout).into_owned(),
+                );
+                let context = format!("{list:?} {format} {aggregate}");
+                let lines: Vec<&str> = with.lines().collect();
+                let mut kept: Vec<&str> = Vec::new();
+                let mut from = 0;
+                for path in list.iter().filter(|p| p.exists()) {
+                    let table = expected_sentence_table(path);
+                    let block: Vec<&str> = table.lines().collect();
+                    let Some(at) = find_block(&lines, &block, from) else {
+                        panic!("{context}: no table for {}", path.display());
+                    };
+                    assert!(
+                        at > 0 && lines[at - 1].starts_with("  passive voice"),
+                        "{context}: {}: {:?}",
+                        path.display(),
+                        lines.get(at.wrapping_sub(1))
+                    );
+                    kept.extend(&lines[from..at]);
+                    from = at + block.len();
+                }
+                kept.extend(&lines[from..]);
+                assert_eq!(kept.join("\n") + "\n", without, "{context}");
+            }
+        }
+    }
+}
+
+/// Given an empty file
+/// When `vernier analyze --sentences` runs on it
+/// Then the sentence table is the header row alone, the last line of stdout (delta 002 M8
+/// criterion 2)
+// why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+#[allow(clippy::unwrap_used)]
+#[test]
+fn a_file_without_a_sentence_gets_the_header_alone() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vernier-empty.md");
+    std::fs::write(&path, "").unwrap();
+    let out = vernier(&["analyze", "--sentences"], &[&path]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let header = render_sentences(&[], SentenceColumns::Surface);
+    assert_eq!(stdout.lines().last(), Some(header.as_str()));
+    assert_eq!(header.lines().count(), 1);
 }
 
 /// Given a path that does not exist

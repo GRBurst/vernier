@@ -233,3 +233,63 @@ fn a_model_whose_labels_do_not_match_its_graph_processes_no_file() {
         }
     }
 }
+
+/// Given `example.md`, whose only line is the M3a example sentence, and the model
+/// When `vernier analyze --sentences` runs on it
+/// Then the sentence table, the last two lines of stdout, is delta 002 M8 criterion 9's
+#[test]
+fn the_examples_sentence_table_is_the_criterions() {
+    let Some(model) = model() else { return };
+    let out = vernier_on(&["analyze", "--sentences"], &model, "example.md");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let table = &lines[lines.len().saturating_sub(2)..];
+    assert_eq!(
+        table,
+        [
+            "  sentence  words  FRE     FKGL   Fog    nominalizations  MDD   depth  clauses  \
+             center-embedding  passives  flags",
+            "  1:1       13     -21.11  19.43  23.66  1                2.67  4      1        \
+             8                 0         CenterEmbedding",
+        ],
+        "{stdout}"
+    );
+}
+
+/// Given `example.md`, the model, and thresholds every syntactic rule trips over
+/// (`--max-mdd 2.5 --max-tree-depth 3 --max-clauses 0`)
+/// When `analyze --sentences` and `check --format json` run with them
+/// Then the row's `flags` are the distinct flag names of the sentence's diagnostic, joined with
+/// `, `, and there are four of them: the thresholds reach the rows (delta 002 M8 criteria 5, 9)
+#[test]
+fn thresholds_reach_the_rows_flags() {
+    let Some(model) = model() else { return };
+    let options = [
+        "--max-mdd",
+        "2.5",
+        "--max-tree-depth",
+        "3",
+        "--max-clauses",
+        "0",
+    ];
+    let check = vernier_on(
+        &[&["check", "--format", "json"][..], &options].concat(),
+        &model,
+        "example.md",
+    );
+    let document: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap_or_default();
+    let names: Vec<&str> = document["files"][0]["diagnostics"][0]["flags"]
+        .as_array()
+        .map(|flags| flags.iter().filter_map(|f| f["name"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(names.len(), 4, "{document}");
+    let analyze = vernier_on(
+        &[&["analyze", "--sentences"][..], &options].concat(),
+        &model,
+        "example.md",
+    );
+    let stdout = String::from_utf8_lossy(&analyze.stdout);
+    let row = stdout.lines().last().unwrap_or_default();
+    assert!(row.ends_with(&format!("  {}", names.join(", "))), "{row}");
+}

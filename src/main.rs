@@ -18,7 +18,8 @@ use vernier::onnx::OnnxParser;
 use vernier::position::{LineIndex, Position, PositionError};
 use vernier::prose::SourceFormat;
 use vernier::summary::{
-    FileSummary, LocatedUnits, RunFile, locate_units, render, render_run, summarize, summarize_run,
+    FileSummary, LocatedUnits, RunFile, SentenceColumns, SentenceRow, locate_units, render,
+    render_run, render_sentences, sentence_rows, summarize, summarize_run,
 };
 use vernier::verdict::{broken_rules, file_line, run_line};
 use vernier::worst::Aggregate;
@@ -43,10 +44,7 @@ fn main() -> ExitCode {
             return ExitCode::from(show_refusal(&refused, &mut out, &mut err));
         }
     };
-    let (args, mode) = match cli.command {
-        Command::Analyze(analyze) => (analyze.args, Mode::Analyze(analyze.aggregate)),
-        Command::Check(args) => (args, Mode::Check),
-    };
+    let (args, mode) = args_and_mode(cli.command);
     let mut err = io::stderr().lock();
     let mut parser = match load_parser(args.model_path.as_deref(), &mut err) {
         Ok(parser) => parser,
@@ -97,11 +95,34 @@ fn say<E: Write>(err: &mut E, message: impl Display) {
     let _unreported = writeln!(err, "{message}");
 }
 
-/// Which command runs: `analyze` reports the aggregate it was given, `check` lints.
+/// Which command runs: `analyze` reports the aggregate it was given and, when asked, a row per
+/// sentence; `check` lints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Analyze(Aggregate),
+    Analyze(Aggregate, SentenceRows),
     Check,
+}
+
+/// Whether `analyze` prints a sentence table after each file's (delta 002 M8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentenceRows {
+    Hidden,
+    Shown,
+}
+
+/// The shared arguments and what the command line asked for.
+fn args_and_mode(command: Command) -> (Args, Mode) {
+    match command {
+        Command::Analyze(analyze) => {
+            let rows = if analyze.shows_sentences {
+                SentenceRows::Shown
+            } else {
+                SentenceRows::Hidden
+            };
+            (analyze.args, Mode::Analyze(analyze.aggregate, rows))
+        }
+        Command::Check(args) => (args, Mode::Check),
+    }
 }
 
 impl Mode {
@@ -109,7 +130,7 @@ impl Mode {
     /// code judges.
     fn aggregate(self) -> Aggregate {
         match self {
-            Self::Analyze(aggregate) => aggregate,
+            Self::Analyze(aggregate, _) => aggregate,
             Self::Check => Aggregate::Worst,
         }
     }
@@ -132,6 +153,8 @@ struct Report {
     /// The file's analysis and its located units, for the run (delta 001 M7).
     analysis: FileAnalysis,
     units: LocatedUnits,
+    /// One row per sentence, under the command line's thresholds (delta 002 M8).
+    rows: Vec<SentenceRow>,
 }
 
 /// A sentence the model could not take: where it starts, its subword pieces and the maximum.
@@ -181,6 +204,11 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
     out: &mut W,
     err: &mut E,
 ) -> io::Result<Vec<FileOutcome>> {
+    let columns = if parser.is_some() {
+        SentenceColumns::WithSyntax
+    } else {
+        SentenceColumns::Surface
+    };
     let mut reports = Vec::new();
     let mut outcomes = Vec::with_capacity(args.files.len() + 1);
     for path in &args.files {
@@ -189,7 +217,7 @@ fn write_all<P: SentenceParser, W: Write, E: Write>(
             (_, None) => {}
             (OutputFormat::Json, Some((_, report))) => reports.push(report),
             (OutputFormat::Text | OutputFormat::Compact, Some((source, report))) => {
-                print_report(args, mode, &source, &report, style, out)?;
+                print_report(args, mode, columns, &source, &report, style, out)?;
                 reports.push(report);
             }
         }
@@ -280,7 +308,7 @@ fn process<P: SentenceParser, E: Write>(
     }
     let outcome = match mode {
         Mode::Check if !report.diagnostics.is_empty() => FileOutcome::Flagged,
-        Mode::Analyze(_) | Mode::Check => FileOutcome::Clean,
+        Mode::Analyze(..) | Mode::Check => FileOutcome::Clean,
     };
     (outcome, Some((source, report)))
 }
@@ -314,12 +342,14 @@ fn examine<P: SentenceParser>(
     let summary = summarize(source, format, &analysis, aggregate).map_err(ExamineError::Locate)?;
     let diagnostics =
         diagnostic::diagnostics(source, &analysis, &thresholds).map_err(ExamineError::Locate)?;
+    let units = locate_units(source, &analysis).map_err(ExamineError::Locate)?;
     Ok(Report {
         path: path.to_owned(),
         summary,
         diagnostics,
         too_long: too_long(source, &analysis).map_err(ExamineError::Locate)?,
-        units: locate_units(source, &analysis).map_err(ExamineError::Locate)?,
+        rows: sentence_rows(&analysis, &units.sentences, &thresholds),
+        units,
         analysis,
     })
 }
@@ -386,12 +416,14 @@ fn failure<E: std::error::Error>(path: &Path, source: &str, err: &ExamineError<E
     )
 }
 
-/// `analyze`: the file's table. `check`: one annotated block (text) or line (compact) per
+/// `analyze`: the file's table, and under `--sentences` the sentence table right after it (in
+/// `columns`). `check`: one annotated block (text) or line (compact) per
 /// diagnostic, and in text the file line naming each broken rule's worst (delta 001 M7). Written
 /// to `out`, which may fail (a closed pipe).
 fn print_report<W: Write>(
     args: &Args,
     mode: Mode,
+    columns: SentenceColumns,
     source: &str,
     report: &Report,
     style: Style,
@@ -399,7 +431,10 @@ fn print_report<W: Write>(
 ) -> io::Result<()> {
     let path = report.path.display().to_string();
     match (mode, args.format) {
-        (Mode::Analyze(_), _) => writeln!(out, "{}", render(&report.path, &report.summary)),
+        (Mode::Analyze(_, rows), _) => {
+            writeln!(out, "{}", render(&report.path, &report.summary))?;
+            print_sentences(rows, &report.rows, columns, out)
+        }
         (Mode::Check, OutputFormat::Compact) => report
             .diagnostics
             .iter()
@@ -420,6 +455,19 @@ fn print_report<W: Write>(
     }
 }
 
+/// Writes the sentence table of one file when `rows` says to.
+fn print_sentences<W: Write>(
+    rows: SentenceRows,
+    sentences: &[SentenceRow],
+    columns: SentenceColumns,
+    out: &mut W,
+) -> io::Result<()> {
+    match rows {
+        SentenceRows::Shown => writeln!(out, "{}", render_sentences(sentences, columns)),
+        SentenceRows::Hidden => Ok(()),
+    }
+}
+
 /// Writes the run of the reported files after the last file's output, from two reported files
 /// on (delta 001 M7): `analyze`'s run block in `text` and `compact`, `check`'s run line in
 /// `text` when some file breaks a rule; nothing otherwise.
@@ -427,7 +475,7 @@ fn print_run<W: Write>(mode: Mode, args: &Args, reports: &[Report], out: &mut W)
     let paths = paths_of(reports);
     let files = run_files(reports, &paths);
     match (mode, args.format) {
-        (Mode::Analyze(aggregate), OutputFormat::Text | OutputFormat::Compact) => {
+        (Mode::Analyze(aggregate, _), OutputFormat::Text | OutputFormat::Compact) => {
             summarize_run(&files, aggregate)
                 .map_or(Ok(()), |run| writeln!(out, "{}", render_run(&run)))
         }
@@ -499,6 +547,9 @@ fn print_document<W: Write, E: Write>(
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use vernier::summary::sentence_headers;
+
     use super::*;
 
     /// Answers `TooLong` (`.0` pieces, max 1) for every sentence and counts its calls, or fails
@@ -541,17 +592,180 @@ mod tests {
 
     const SOURCE: &str = "# Title\n\nOne two three. Four five six.\n\n- Seven eight.\n";
 
-    /// The command, format and files of a command line, with the default thresholds.
+    /// The command, its extra flags, format and files of a command line, with the default
+    /// thresholds.
     // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
     #[allow(clippy::unwrap_used)]
-    fn command_line(command: &str, format: &str, files: &[&Path]) -> (Args, Mode) {
-        let line = ["vernier", command, "--format", format]
-            .map(std::ffi::OsString::from)
+    fn command_line_with(command: &[&str], format: &str, files: &[&Path]) -> (Args, Mode) {
+        let line = ["vernier"]
             .into_iter()
+            .chain(command.iter().copied())
+            .chain(["--format", format])
+            .map(std::ffi::OsString::from)
             .chain(files.iter().map(|f| f.as_os_str().to_owned()));
-        match Cli::try_parse_from(line).unwrap().command {
-            Command::Analyze(analyze) => (analyze.args, Mode::Analyze(analyze.aggregate)),
-            Command::Check(args) => (args, Mode::Check),
+        args_and_mode(Cli::try_parse_from(line).unwrap().command)
+    }
+
+    /// The command, format and files of a command line, with the default thresholds.
+    fn command_line(command: &str, format: &str, files: &[&Path]) -> (Args, Mode) {
+        command_line_with(&[command], format, files)
+    }
+
+    /// The mode of a command line that parses.
+    // why: a test helper; clippy's allow-unwrap-in-tests covers only `#[test]` items (audit 003).
+    #[allow(clippy::unwrap_used)]
+    fn mode_of(line: &[&str]) -> Mode {
+        let command = Cli::try_parse_from([&["vernier"], line].concat())
+            .unwrap()
+            .command;
+        args_and_mode(command).1
+    }
+
+    /// Given command lines of `analyze` and `check`, with and without `--sentences`
+    /// When they are turned into a mode
+    /// Then `analyze` carries its aggregate and whether the sentences are asked for, and `check`
+    /// is `check` (delta 002 M8 criterion 1)
+    #[test]
+    fn the_command_line_reaches_the_mode() {
+        use SentenceRows::{Hidden, Shown};
+        let cases: [(&[&str], Mode); 5] = [
+            (
+                &["analyze", "x.md"],
+                Mode::Analyze(Aggregate::Worst, Hidden),
+            ),
+            (
+                &["analyze", "--sentences", "x.md"],
+                Mode::Analyze(Aggregate::Worst, Shown),
+            ),
+            (
+                &["analyze", "--aggregate", "p90", "--sentences", "x.md"],
+                Mode::Analyze(Aggregate::P90, Shown),
+            ),
+            (
+                &["analyze", "--aggregate", "p90", "x.md"],
+                Mode::Analyze(Aggregate::P90, Hidden),
+            ),
+            (&["check", "x.md"], Mode::Check),
+        ];
+        for (line, mode) in cases {
+            assert_eq!(mode_of(line), mode, "{line:?}");
+        }
+    }
+
+    /// Given a file with sentences and an empty one, and a parser that finds every sentence too
+    /// long for the model, or none
+    /// When `analyze --sentences` runs on each
+    /// Then with a parser the sentence table's header has the five syntactic columns, whatever the
+    /// file's sentences, and each row reads `absent (too long for the model)` in them; without a
+    /// parser the header has the surface columns alone (delta 002 M8 criterion 2)
+    // why: a test; a file that cannot be written is a failure to report.
+    #[allow(clippy::unwrap_used)]
+    #[test]
+    fn a_loaded_parser_adds_the_syntactic_columns() {
+        let empty = std::env::temp_dir().join(format!("vernier-empty-{}.md", std::process::id()));
+        std::fs::write(&empty, "").unwrap();
+        let absent = "absent (too long for the model)";
+        for file in [fixture("sample.md"), empty.clone()] {
+            for (loaded, columns) in [
+                (true, SentenceColumns::WithSyntax),
+                (false, SentenceColumns::Surface),
+            ] {
+                let (args, mode) = command_line_with(&["analyze", "--sentences"], "text", &[&file]);
+                let mut parser = CountingParser {
+                    pieces: 7,
+                    calls: 0,
+                };
+                let (mut out, mut err) = (Vec::new(), Vec::new());
+                let code = if loaded {
+                    let with = Some(&mut parser);
+                    run(&args, mode, with, Style::Plain, &mut out, &mut err)
+                } else {
+                    let none = None::<&mut CountingParser>;
+                    run(&args, mode, none, Style::Plain, &mut out, &mut err)
+                };
+                assert_eq!(code, EXIT_CLEAN);
+                let stdout = String::from_utf8(out).unwrap();
+                let lines: Vec<&str> = stdout.lines().collect();
+                let at = lines
+                    .iter()
+                    .rposition(|l| l.starts_with("  sentence  "))
+                    .unwrap();
+                let header: Vec<&str> = lines[at].split_whitespace().collect();
+                assert_eq!(header, sentence_headers(columns), "{}", file.display());
+                for row in &lines[at + 1..] {
+                    let expected = if loaded { 5 } else { 0 };
+                    assert_eq!(row.matches(absent).count(), expected, "{row}");
+                }
+            }
+        }
+        std::fs::remove_file(&empty).unwrap();
+    }
+
+    /// Prose paragraphs of sentences of a few words, with a non-ASCII one.
+    fn document() -> impl Strategy<Value = String> {
+        let word = prop::sample::select(vec!["the", "cat", "implementation", "x2", "Café"]);
+        let sentence =
+            prop::collection::vec(word, 1..=12).prop_map(|words| format!("{}.", words.join(" ")));
+        let paragraph =
+            prop::collection::vec(sentence, 1..=3).prop_map(|sentences| sentences.join(" "));
+        prop::collection::vec(paragraph, 1..=3).prop_map(|paragraphs| paragraphs.join("\n\n"))
+    }
+
+    /// The report of a generated document `k`, examined without a parser.
+    // why: a test helper; a generated document that cannot be examined is a failure to report.
+    #[allow(clippy::panic)]
+    fn examined(args: &Args, aggregate: Aggregate, k: usize, source: &str) -> Report {
+        let path = format!("d{k}.md");
+        match examine::<CountingParser>(args, aggregate, Path::new(&path), source, None) {
+            Ok(report) => report,
+            Err(_) => panic!("examine failed on {source:?}"),
+        }
+    }
+
+    proptest! {
+        /// Given a list of generated documents, either aggregate and the text and compact formats
+        /// When each is examined and printed under `analyze` with and without the sentences
+        /// Then each file's output with them is its output without them followed by the sentence
+        /// table and a newline, the run block is the same, and the rows are the same under the
+        /// worst and the 90th percentile (delta 002 M8 criterion 4)
+        #[test]
+        fn sentence_tables_are_all_that_the_switch_adds(
+            documents in prop::collection::vec(document(), 0..=3),
+            p90 in any::<bool>(),
+            compact in any::<bool>(),
+        ) {
+            let aggregate = if p90 { Aggregate::P90 } else { Aggregate::Worst };
+            let other = if p90 { Aggregate::Worst } else { Aggregate::P90 };
+            let format = if compact { "compact" } else { "text" };
+            let (args, _) = command_line("analyze", format, &[Path::new("d.md")]);
+            let reports: Vec<Report> = documents
+                .iter()
+                .enumerate()
+                .map(|(k, source)| examined(&args, aggregate, k, source))
+                .collect();
+            let hidden = Mode::Analyze(aggregate, SentenceRows::Hidden);
+            let shown = Mode::Analyze(aggregate, SentenceRows::Shown);
+            for (k, (report, source)) in reports.iter().zip(&documents).enumerate() {
+                let print = |mode| {
+                    let mut out = Vec::new();
+                    let columns = SentenceColumns::Surface;
+                    let written =
+                        print_report(&args, mode, columns, source, report, Style::Plain, &mut out);
+                    (written.is_ok(), String::from_utf8(out).unwrap_or_default())
+                };
+                let (ok_hidden, without) = print(hidden);
+                let (ok_shown, with) = print(shown);
+                let table = render_sentences(&report.rows, SentenceColumns::Surface);
+                prop_assert!(ok_hidden && ok_shown);
+                prop_assert_eq!(with, format!("{without}{table}\n"), "file {}", k);
+                prop_assert_eq!(&report.rows, &examined(&args, other, k, source).rows);
+            }
+            let run_of = |mode| {
+                let mut out = Vec::new();
+                let written = print_run(mode, &args, &reports, &mut out);
+                (written.is_ok(), out)
+            };
+            prop_assert_eq!(run_of(hidden), run_of(shown));
         }
     }
 
