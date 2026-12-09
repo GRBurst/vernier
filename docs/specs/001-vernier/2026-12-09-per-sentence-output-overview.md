@@ -37,7 +37,7 @@ A row's FRE, FKGL and Fog are that one sentence's. The file's worst FKGL is over
 ## Decisions (one line of why each)
 
 1. `analyze --sentences`, a switch — it names the unit, as `--aggregate` names the value; `analyze` is the reporting command.
-2. `check` untouched — its diagnostics already show every flagged sentence.
+2. `check`'s text and compact output untouched (its JSON gains `"sentences": null`) — its diagnostics already show every flagged sentence.
 3. Rows under each file's table, in file order, all of them — sorting and filtering are a shell's job (`sort`, `grep`).
 4. Columns: position, words, the three scores, nominalizations, the syntactic metrics with a model, flags — every per-sentence value the library already computes.
 5. Syntactic columns only with a model — without one they would be 5 × `absent (no parse)` per row, 165 characters wide instead of 70.
