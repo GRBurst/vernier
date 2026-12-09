@@ -188,7 +188,11 @@ impl OnnxParser {
         let _first = ort::init_from(runtime)
             .map_err(|source| LoadError::Runtime { source })?
             .commit();
+        // why: spinning makes idle intra-op threads burn CPU between the ~63+ short runs of one
+        // parse; off, parse-sample wall time 62.8 s -> 30.5 s median and CPU ~564-718 s -> ~190-216 s,
+        // logits bit-identical (docs/specs/001-vernier/2026-12-09-next-work-questions-answered.md, Q2).
         let session = Session::builder()
+            .and_then(|builder| Ok(builder.with_intra_op_spinning(false)?))
             .and_then(|mut builder| builder.commit_from_file(&model))
             .map_err(|source| LoadError::Session {
                 path: model.clone(),
