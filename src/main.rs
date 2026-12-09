@@ -163,7 +163,7 @@ struct Report {
     /// The file's analysis and its located units, for the run (delta 001 M7).
     analysis: FileAnalysis,
     units: LocatedUnits,
-    /// One row per sentence, under the command line's thresholds (delta 002 M8).
+    /// One row per sentence when the run shows the sentence table, else none (delta 002 M8).
     rows: Vec<SentenceRow>,
 }
 
@@ -309,7 +309,7 @@ fn process<P: SentenceParser, E: Write>(
             return (FileOutcome::Unreadable, None);
         }
     };
-    let report = match examine(args, mode.aggregate(), path, &source, parser) {
+    let report = match examine(args, mode, path, &source, parser) {
         Ok(report) => report,
         Err(cause) => {
             say(
@@ -339,11 +339,12 @@ fn thresholds(args: &Args) -> Thresholds {
     }
 }
 
-/// The summary (of `aggregate`) and the diagnostics of one file under the command line's
-/// thresholds, with every sentence parsed once by `parser` when there is one.
+/// The summary (of the mode's aggregate) and the diagnostics of one file under the command line's
+/// thresholds, with every sentence parsed once by `parser` when there is one; the sentence rows
+/// only when the mode shows them.
 fn examine<P: SentenceParser>(
     args: &Args,
-    aggregate: Aggregate,
+    mode: Mode,
     path: &Path,
     source: &str,
     parser: Option<&mut P>,
@@ -355,16 +356,21 @@ fn examine<P: SentenceParser>(
         Some(parser) => analysis::analyze_parsed(source, format, &thresholds, parser)
             .map_err(ExamineError::Parse)?,
     };
-    let summary = summarize(source, format, &analysis, aggregate).map_err(ExamineError::Locate)?;
+    let summary =
+        summarize(source, format, &analysis, mode.aggregate()).map_err(ExamineError::Locate)?;
     let diagnostics =
         diagnostic::diagnostics(source, &analysis, &thresholds).map_err(ExamineError::Locate)?;
     let units = locate_units(source, &analysis).map_err(ExamineError::Locate)?;
+    let rows = match mode.rows() {
+        SentenceRows::Shown => sentence_rows(&analysis, &units.sentences),
+        SentenceRows::Hidden => Vec::new(),
+    };
     Ok(Report {
         path: path.to_owned(),
         summary,
         diagnostics,
         too_long: too_long(source, &analysis).map_err(ExamineError::Locate)?,
-        rows: sentence_rows(&analysis, &units.sentences),
+        rows,
         units,
         analysis,
     })
@@ -732,12 +738,17 @@ mod tests {
         prop::collection::vec(paragraph, 1..=3).prop_map(|paragraphs| paragraphs.join("\n\n"))
     }
 
-    /// The report of a generated document `k`, examined without a parser.
+    /// `aggregate` in a run that shows the sentence table.
+    fn shown_of(aggregate: Aggregate) -> Mode {
+        Mode::Analyze(aggregate, SentenceRows::Shown)
+    }
+
+    /// The report of a generated document `k`, examined without a parser for `mode`.
     // why: a test helper; a generated document that cannot be examined is a failure to report.
     #[allow(clippy::panic)]
-    fn examined(args: &Args, aggregate: Aggregate, k: usize, source: &str) -> Report {
+    fn examined(args: &Args, mode: Mode, k: usize, source: &str) -> Report {
         let path = format!("d{k}.md");
-        match examine::<CountingParser>(args, aggregate, Path::new(&path), source, None) {
+        match examine::<CountingParser>(args, mode, Path::new(&path), source, None) {
             Ok(report) => report,
             Err(_) => panic!("examine failed on {source:?}"),
         }
@@ -762,7 +773,7 @@ mod tests {
             let reports: Vec<Report> = documents
                 .iter()
                 .enumerate()
-                .map(|(k, source)| examined(&args, aggregate, k, source))
+                .map(|(k, source)| examined(&args, shown_of(aggregate), k, source))
                 .collect();
             let hidden = Mode::Analyze(aggregate, SentenceRows::Hidden);
             let shown = Mode::Analyze(aggregate, SentenceRows::Shown);
@@ -779,7 +790,7 @@ mod tests {
                 let table = render_sentences(&report.rows, SentenceColumns::Surface);
                 prop_assert!(ok_hidden && ok_shown);
                 prop_assert_eq!(with, format!("{without}{table}\n"), "file {}", k);
-                prop_assert_eq!(&report.rows, &examined(&args, other, k, source).rows);
+                prop_assert_eq!(&report.rows, &examined(&args, shown_of(other), k, source).rows);
             }
             let run_of = |mode| {
                 let mut out = Vec::new();
@@ -1032,6 +1043,34 @@ mod tests {
         }
     }
 
+    /// Given a file of sentences
+    /// When it is examined for a run that shows no sentence table, and for one that shows it
+    /// Then the first report holds no rows, and the second holds one row per sentence (delta 002
+    /// M8)
+    #[test]
+    fn rows_are_built_only_when_the_sentence_table_is_shown() {
+        let quiet = examine(
+            &args(),
+            Mode::Check,
+            Path::new("x.md"),
+            SOURCE,
+            None::<&mut CountingParser>,
+        );
+        let shown = examine(
+            &args(),
+            Mode::Analyze(Aggregate::Worst, SentenceRows::Shown),
+            Path::new("x.md"),
+            SOURCE,
+            None::<&mut CountingParser>,
+        );
+        let (Ok(quiet), Ok(shown)) = (quiet, shown) else {
+            panic!("examine failed");
+        };
+        assert!(quiet.rows.is_empty());
+        assert!(!shown.analysis.sentences.is_empty());
+        assert_eq!(shown.rows.len(), shown.analysis.sentences.len());
+    }
+
     /// Given a file of three sentences and a parser that counts its calls
     /// When the file is examined as by a whole run
     /// Then the parser was called exactly once per sentence (P14), and each sentence it found too
@@ -1044,7 +1083,7 @@ mod tests {
         };
         let Ok(report) = examine(
             &args(),
-            Aggregate::Worst,
+            Mode::Check,
             Path::new("x.md"),
             SOURCE,
             Some(&mut parser),
@@ -1073,7 +1112,7 @@ mod tests {
         };
         let Ok(report) = examine(
             &args(),
-            Aggregate::Worst,
+            Mode::Check,
             Path::new("x.md"),
             SOURCE,
             Some(&mut parser),
@@ -1108,7 +1147,7 @@ mod tests {
         };
         let Err(err) = examine(
             &args(),
-            Aggregate::Worst,
+            Mode::Check,
             Path::new("x.md"),
             SOURCE,
             Some(&mut parser),
