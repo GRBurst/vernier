@@ -297,3 +297,11 @@ Verdict is `PASSED`, `FAILED` or `NOT_RUN` (with reason).
   3. `--aggregate` offers `worst|p90`, no `mean`; the p90 row names its unit's position (the report had `-`).
 - Residue: the pass-5 repairs (bcfaec2) are unreviewed (see Review pass 5).
 - Conditions confirmed by the user on 2026-12-09 (question batch after the fold-back): 1 passages, 2 count with "in N of M sentences", 3 `worst|p90` without `mean`, all as built. No later delta needed.
+
+## Comprehension — 2026-12-09
+
+- Verdict: PASSED, decided by the user on 2026-12-09 ("PASSED: the corrections above match what I meant; mark spec 001 DONE"). Covers spec 001 as folded, delta 001 included.
+- Questions: the three of *Comprehension — 2026-09-30* (Q1 exit codes and output across a too-long, an unparsable and a flagged file; Q2 what runs without a model; Q3 what a LongSentence-only diagnostic lists), asked after the user read `2026-12-09-what-vernier-does.md`.
+- The user's own words: "q1: exit 2 (wins over exit 1). q2: worst sentences and passive voice (in N of M) needs models. q3: exit 1 and the location of the sentence".
+- Gaps shown to the user against the expected answers (`.sdd/gates/comprehension-answers.md`): Q1 a.md keeps its surface metrics with syntax `absent (too long for the model)`, b.md's sentence named on stderr and b.md left out, c.md reported; Q2 worst values of the surface metrics work without a model, only the four syntactic metrics and passive voice need one, `absent (no parse)` never 0, so `check` fails only on sentence length; Q3 the diagnostic underlines the sentence, lists all five rule metrics and ends with `= help: Split the sentence into shorter ones.` The user confirmed the corrections match their intent.
+- Consequence: with the user's by-hand review delegated to the overview, milestones M1–M7 are `DONE`.

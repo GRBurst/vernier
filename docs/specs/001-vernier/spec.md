@@ -144,7 +144,7 @@ This is the verbatim output of this command (2026-12-08), run on a file `docs/ar
   Each passage or sentence metric's worst or p90 value is taken over the candidates of all those files together (a passage never crosses files), and its position carries its unit's file path; each whole-run value is the whole-file formula over the files' summed counts (MDD: the summed distances over the summed content dependencies of all parsed sentences).
   Each run worst, p90 and whole-run value is absent with its reason, or `none`, under the conditions of *File metrics* taken over the run (for example `no sentences` when no file has a sentence, `none` for center-embedding when sentences were parsed but none has one).
 
-## M1 — CLI skeleton and prose extractor (Status: IMPLEMENTED)
+## M1 — CLI skeleton and prose extractor (Status: DONE)
 <a id="M1"></a>
 
 Parse Markdown with `pulldown-cmark`, keep only prose, and map every kept character back to its source position.
@@ -165,7 +165,7 @@ Parse Markdown with `pulldown-cmark`, keep only prose, and map every kept charac
 - `pulldown-cmark` options: tables, math, YAML and TOML metadata blocks enabled so they can be recognised and dropped, and no other option (so no strikethrough, superscript or subscript); use `into_offset_iter()` for byte ranges.
 - Plain-text files are one prose span each; `.md` and `.markdown` (any letter case) are Markdown, anything else is plain text.
 
-## M2 — Surface readability engine (Status: IMPLEMENTED)
+## M2 — Surface readability engine (Status: DONE)
 <a id="M2"></a>
 
 Count words, sentences and syllables, and compute FRE, FKGL, Gunning Fog and average sentence length per file, and per sentence in the library API (`analysis::analyze`).
@@ -186,7 +186,7 @@ Count words, sentences and syllables, and compute FRE, FKGL, Gunning Fog and ave
 - Word and sentence boundaries from `unicode-segmentation`.
 - Syllables: a rule-based counter. Liang hyphenation is not used: it scored 63.0 % against the rule-based 93.8 % on 500 frequent CMUdict words ([research/metrics.md](research/metrics.md)).
 
-## M3a — Syntactic metrics on a token graph (Status: IMPLEMENTED)
+## M3a — Syntactic metrics on a token graph (Status: DONE)
 <a id="M3a"></a>
 
 Compute the dependency metrics as pure functions over a list of tokens, tested on hand-built parses, with no parser involved yet.
@@ -204,7 +204,7 @@ Compute the dependency metrics as pure functions over a list of tokens, tested o
 - [x] THE depth of every well-formed tree with N ≥ 1 content tokens SHALL be at most N − 1, and its MDD, where present, at least 1 (property test over generated trees).
 - [x] WHEN MDD exceeds `--max-mdd` (default 3.0), depth exceeds `--max-tree-depth` (default 5), or the clause count exceeds `--max-clauses` (default 2), THE engine SHALL flag the sentence with `HighMdd`, `DeepTree` or `ClauseOverload`; center-embedding SHALL be flagged `CenterEmbedding`.
 
-## M3b — Parser integration and model handling (Status: IMPLEMENTED)
+## M3b — Parser integration and model handling (Status: DONE)
 <a id="M3b"></a>
 
 Put a real Universal Dependencies parser behind the `Parser` trait: the ONNX model of Definitions, run by ONNX Runtime through `ort`, the route a spike chose (Provenance).
@@ -218,7 +218,7 @@ Put a real Universal Dependencies parser behind the `Parser` trait: the ONNX mod
 - [x] WHEN no `--model-path` is given, THE tool SHALL compute the surface metrics, print one notice on stderr that the syntactic metrics were skipped, and judge the exit code on surface rules only.
 - [x] IF `--model-path` names a path that does not exist, a path that is not a directory, or a directory that is not a usable model (Definitions, *Model*), or ONNX Runtime cannot be loaded, THEN THE tool SHALL name the model path and the cause on stderr (`<path> does not exist`, `<path> is not a directory`, or what is wrong with the model or the runtime), process no file, and exit 2.
 
-## M4 — Nominalization and passive voice (Status: IMPLEMENTED)
+## M4 — Nominalization and passive voice (Status: DONE)
 <a id="M4"></a>
 
 Count nominalizations (nouns derived from verbs or adjectives) and passive constructions.
@@ -230,7 +230,7 @@ Count nominalizations (nouns derived from verbs or adjectives) and passive const
 - [x] WHEN a parse contains a token with `deprel` `aux:pass`, THE engine SHALL count its head as one passive construction (once per head) in the file's passive voice; in the library API each passive SHALL also carry its verb's form and position: the first character of the verb's form, found by matching the token forms in order against the sentence text, or the sentence's first character when a form is not found; after a form the parser changed (such as `was` read as `WAS`), a next form that is a prefix of the changed token's word, or equal to it, matches at that word, so a passive's position can be another word's (unreachable with the ONNX parser, whose forms are slices of the sentence; [audit 009](../../audits/009-alignment-cascade-on-substituted-form.md)).
 - [x] WHEN no sentence of a file was parsed (no `--model-path` was given, the file has no sentence, or every sentence was too long for the model), THE engine SHALL report the file's passive voice as absent, not as zero; otherwise the file's count SHALL be the sum over its parsed sentences, and in the library API a sentence without a parse SHALL have no passive count.
 
-## M5 — Diagnostics, check mode and CI output (Status: IMPLEMENTED)
+## M5 — Diagnostics, check mode and CI output (Status: DONE)
 <a id="M5"></a>
 
 Render findings like compiler diagnostics, add JSON and compact output, and make `check` usable as a CI gate.
@@ -254,7 +254,7 @@ Render findings like compiler diagnostics, add JSON and compact output, and make
 - A file that cannot be read, or holds a sentence that cannot be parsed, is named on stderr and not reported; the other files still are.
 - JSON through `serde` + `serde_json`, derived on output types that exist only for the document.
 
-## M6 — Document worst case (Status: IMPLEMENTED)
+## M6 — Document worst case (Status: DONE)
 <a id="M6"></a>
 
 Report the value and position of each file's worst passage or sentence of every metric, beside the whole-file value, in the table and in JSON.
@@ -338,7 +338,7 @@ Report the value and position of each file's worst passage or sentence of every 
 - Illustration, `tests/fixtures/long.md` in JSON: `"flesch_kincaid_grade": {"worst": 6.122702702702707, "line": 3, "column": 1, "end_line": 5, "end_column": 22, "whole_file": 6.122702702702707}`.
 - The tests that state the two superseded M5 criteria are rewritten to M6 criteria 7 and 8, as the delta's change, not to make code pass (A2): in `tests/cli.rs` `schema_version` 1 and the `metric`/`value` table rows; the `json.rs` and `summary.rs` unit tests of the old shapes.
 
-## M7 — Aggregate choice, run level and `check` summaries (Status: IMPLEMENTED)
+## M7 — Aggregate choice, run level and `check` summaries (Status: DONE)
 <a id="M7"></a>
 
 Let `analyze` show the 90th percentile in place of the worst value, report the worst over all files of a run, and let `check`'s text name each broken rule's worst value per file and per run.

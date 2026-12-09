@@ -133,22 +133,7 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
 
 ## Open tasks
 
-- Phase 2 for spec 001, 2026-09-30: review gate stopped after pass 4 (FAILED, residue in `gates.md`); Clarification PASSED (all 8 markers confirmed as built), Spec-Approval PASSED (spec `Approved`, a9839c7); Comprehension NOT_RUN, skipped by the user; owed before `DONE` (BACKLOG 2). Its three questions are in `gates.md`; the expected answers are in `.sdd/gates/comprehension-answers.md` (keep them from the user until they answer).
-- User review of M1, M2, M3a, M3b, M4 and M5 → `DONE`. By hand:
-  - M5 colour on a real terminal (`cargo run -- check tests/fixtures/long.md`, then with `NO_COLOR=1`: same text; the sandbox has no PTY);
-  - the GitHub Actions example in a real repository (installs from `github.com/GRBurst/vernier`);
-  - skim the miss list in `measurements/syllables.md`;
-  - run `vernier check` on one of your own Markdown files and skim the flagged positions. `check README.md docs/specs/001-vernier/spec.md` flags 28 sentences; they looked right on a spot check.
-- BACKLOG 11 is resolved: delta 001 (`history/delta-001-document-worst-case.md`) is FOLDED into `spec.md` (d915215); M6 and M7 are IMPLEMENTED there.
-- Delta 001, owed to the user:
-  - Confirm the three conditions of `gates.md` *Delta 001 — Spec-Approval*. If any is overruled, it becomes a later delta. The conditions:
-    1. FRE, FKGL, Fog and the ratio use ~100-word passages, not sentences.
-    2. Passive voice is the file count "in N of M sentences".
-    3. `--aggregate` offers `worst|p90` without `mean`, and the p90 row names a position.
-  - The pass-5 repairs (bcfaec2) are unreviewed.
-  - Comprehension is owed for spec 001 and for the delta; `gates.md` has no *Delta 001 — Comprehension* block.
-  - BACKLOG 14: restart the review pass count after a Clarification rewrite.
-- User review of M6 and M7 → `DONE` (with M1–M5 above, every milestone of spec 001). By hand: `cargo run -q -- analyze README.md docs/specs/001-vernier/spec.md` (and with `--aggregate p90`), and read whether each `at` points at prose you find hard; `cargo run -q -- check README.md docs/specs/001-vernier/spec.md` on a real terminal, with and without `NO_COLOR=1`: only the diagnostics are coloured, the file and run lines are plain.
+- Spec 001 `DONE` 2026-12-09 (`gates.md` *Comprehension — 2026-12-09*, Spec-Approval conditions confirmed). Not checked by hand and still worth a look on a real terminal: M5 colour with and without `NO_COLOR=1`; the GitHub Actions example in a real repository.
 - Proposed gate (audit 028): a pre-commit check that fails a commit staging more than 5 files without a split marker. Not added; the user decides.
 - M4 candidate stoplist additions (see above); decide on real prose, not by guess.
 - `just spec-check <file>` on a non-spec file (plan, audit) fails its title rule; the hook's default run checks specs only. Expected, not friction.
@@ -160,13 +145,7 @@ cargo run -q -- check tests/fixtures/long.md tests/fixtures/nominal.md; echo $?
 
 ## Next action
 
-Nothing is queued for the agent: delta 001's M7 review (accepted, audit 031) and its fold-back (d915215) are done. A bare "continue" means: ask the user for the confirmations that are owed, which only they can give:
-
-1. The three Spec-Approval conditions of `gates.md` *Delta 001 — Spec-Approval* (passages of ~100 words as the unit; passive voice as the file count "in N of M sentences"; `--aggregate worst|p90` without `mean`, with a position for the p90 row). If one is overruled, it becomes a later delta to the folded `spec.md`.
-2. Comprehension for spec 001 and for delta 001 (the questions are in `gates.md`; the expected answers in `.sdd/gates/comprehension-answers.md`, kept from the user until they answer).
-3. The by-hand review of M1–M7 → `DONE` (the by-hand lists are under Open tasks).
-
-After that: BACKLOG 12 (per-sentence output) only when the user asks; BACKLOG 13 and 14 at the next delta or PROCESS change.
+Spec 001 is `DONE` (2026-12-09): the user confirmed delta 001's three Spec-Approval conditions, passed Comprehension and accepted M1–M7 on the conceptual overview `docs/specs/001-vernier/2026-12-09-what-vernier-does.md`. Next work comes from `docs/BACKLOG.md` by trigger: item 7 (CI workflow) is triggered, since `main` is pushed to `origin` (`github.com/GRBurst/vernier`).
 
 Measurement corpus for delta 001: `git worktree add --detach .sdd/d001-corpus ecabef0` (exists now), programs in `measurements/document-worst-case/`, built copy in `.sdd/d001-spike/` (run with `VERNIER_CORPUS=$PWD/../d001-corpus`).
 
