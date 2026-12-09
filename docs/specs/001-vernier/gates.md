@@ -329,3 +329,7 @@ Verdict is `PASSED`, `FAILED` or `NOT_RUN` (with reason).
 ## Delta 002 — Clarification — 2026-12-09
 
 - Verdict: PASSED. The user approved the conceptual overview (`2026-12-09-per-sentence-output-overview.md`: the switch, the columns, `check` untouched, the JSON array, `schema_version` 2) and answered both markers with the recommended option: Q1 a row shows the sentence's own FRE, FKGL and Fog (→ M8 criterion 2); Q2 no excerpt, the position only (→ Non-Goal "THE sentence table SHALL NOT show the sentence's text"). 0 markers left.
+
+## Delta 002 — Spec-Approval — 2026-12-09
+
+- Verdict: PASSED, granted by the user on 2026-12-09 ("Spec approved"), after reading the overview's plain-language reading of M8's nine criteria (8812697). Delta Status `APPROVED`.
