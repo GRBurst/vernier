@@ -446,21 +446,40 @@ fn passive_voice_cell<L>(summary: &Summary<L>) -> String {
     )
 }
 
-/// The lines of a table of `rows` (the header first): every column but the last padded to its
-/// widest cell, two spaces between columns, each line indented by two spaces.
-pub fn layout(rows: &[[String; 4]]) -> Vec<String> {
-    let width = |k: usize| {
-        rows.iter()
-            .map(|row| row[k].chars().count())
-            .max()
-            .unwrap_or(0)
-    };
-    let (first, second, third) = (width(0), width(1), width(2));
-    rows.iter()
-        .map(|[metric, worst, at, whole]| {
-            format!("  {metric:<first$}  {worst:<second$}  {at:<third$}  {whole}")
+/// The lines of a table of `rows` (the header first, any number of columns): every column but
+/// the last padded to its widest cell, two spaces between columns, each line indented by two
+/// spaces.
+pub fn layout<R: AsRef<[String]>>(rows: &[R]) -> Vec<String> {
+    let columns = rows.iter().map(|row| row.as_ref().len()).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|k| {
+            rows.iter()
+                .filter_map(|row| row.as_ref().get(k))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
         })
+        .collect();
+    rows.iter()
+        .map(|row| laid_out(row.as_ref(), &widths))
         .collect()
+}
+
+fn laid_out(cells: &[String], widths: &[usize]) -> String {
+    let last = cells.len().saturating_sub(1);
+    let padded: Vec<String> = cells
+        .iter()
+        .zip(widths)
+        .enumerate()
+        .map(|(k, (cell, &width))| {
+            if k == last {
+                cell.clone()
+            } else {
+                format!("{cell:<width$}")
+            }
+        })
+        .collect();
+    format!("  {}", padded.join("  "))
 }
 
 /// The summary of one file: M1's line (`notes.md: 3 prose spans, 42 words`), then the table of
@@ -2147,28 +2166,37 @@ mod tests {
             prop::collection::vec(prop::array::uniform4(cell()), 1..=14)
         }
 
+        /// 1 to 12 columns, then 1 to 14 rows of exactly that many cells.
+        fn any_grid() -> impl Strategy<Value = Vec<Vec<String>>> {
+            (1..=12usize).prop_flat_map(|columns| {
+                prop::collection::vec(prop::collection::vec(cell(), columns), 1..=14)
+            })
+        }
+
         fn width(cell: &str) -> usize {
             cell.chars().count()
         }
 
         /// Where each column starts: two spaces in, then two spaces past the widest cell of
         /// the column before it.
-        fn column_starts(grid: &[[String; 4]]) -> [usize; 4] {
-            let widths: [usize; 4] =
-                std::array::from_fn(|k| grid.iter().map(|row| width(&row[k])).max().unwrap_or(0));
+        fn column_starts<R: AsRef<[String]>>(grid: &[R]) -> Vec<usize> {
+            let columns = grid.first().map_or(0, |row| row.as_ref().len());
             let mut start = 2;
-            std::array::from_fn(|k| {
-                let this = start;
-                start += widths[k] + 2;
-                this
-            })
+            (0..columns)
+                .map(|k| {
+                    let this = start;
+                    let widest = grid.iter().map(|row| width(&row.as_ref()[k])).max();
+                    start += widest.unwrap_or(0) + 2;
+                    this
+                })
+                .collect()
         }
 
         /// `line` cut at `starts` (in characters), the last piece running to the line's end;
         /// `None` when the line is too short for a cut.
-        fn cut(line: &str, starts: [usize; 4]) -> Option<Vec<String>> {
+        fn cut(line: &str, starts: &[usize]) -> Option<Vec<String>> {
             let chars: Vec<char> = line.chars().collect();
-            let ends = [starts[1], starts[2], starts[3], chars.len()];
+            let ends = starts.iter().skip(1).copied().chain([chars.len()]);
             starts
                 .iter()
                 .zip(ends)
@@ -2176,14 +2204,15 @@ mod tests {
                 .collect()
         }
 
-        fn layout_law(grid: &[[String; 4]]) -> Result<(), TestCaseError> {
+        fn layout_law<R: AsRef<[String]>>(grid: &[R]) -> Result<(), TestCaseError> {
             let lines = layout(grid);
             prop_assert_eq!(lines.len(), grid.len());
             let starts = column_starts(grid);
             for (line, row) in lines.iter().zip(grid) {
+                let row = row.as_ref();
                 prop_assert!(line.starts_with("  "), "{:?}", line);
                 prop_assert!(!line.ends_with(' '), "{:?}", line);
-                let pieces = cut(line, starts).unwrap_or_default();
+                let pieces = cut(line, &starts).unwrap_or_default();
                 let cells: Vec<&str> = pieces.iter().map(|p| p.trim_end_matches(' ')).collect();
                 prop_assert_eq!(
                     &cells,
@@ -2210,6 +2239,19 @@ mod tests {
             /// line there gives back its cells, and the last column is not padded (M6 c8, P21)
             #[test]
             fn columns_start_past_the_widest_cell_before_them(grid in grid()) {
+                layout_law(&grid)?;
+            }
+        }
+
+        proptest! {
+            /// Given a grid of 1 to 14 rows of 1 to 12 non-empty cells each, without two
+            /// spaces in a row and without a leading or trailing space
+            /// When it is laid out
+            /// Then every line starts with two spaces and ends without one, column k starts two
+            /// spaces past the widest cell of column k - 1, cutting a line there gives back its
+            /// cells, and the last column is not padded (delta 002 M8 c2, P1)
+            #[test]
+            fn any_number_of_columns_start_past_the_widest_cell_before_them(grid in any_grid()) {
                 layout_law(&grid)?;
             }
         }
