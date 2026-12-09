@@ -8,7 +8,8 @@ use proptest::sample::Index;
 use proptest::test_runner::TestCaseError;
 
 use crate::analysis::{
-    Absence, FileAnalysis, SentenceAnalysis, SentenceSyntax, Syntax, Thresholds, analyze,
+    Absence, FileAnalysis, Flag, SentenceAnalysis, SentenceSyntax, Syntax, Thresholds, analyze,
+    syntactic_flags,
 };
 use crate::dependency::{Parse, Parser, Token};
 use crate::nominalization::NominalizationCount;
@@ -848,4 +849,37 @@ pub(crate) fn found<L: Clone>(w: &MetricWorst<Shown, L>) -> Option<(Shown, Optio
         MetricWorst::Found { value, at } => Some((*value, at.clone())),
         MetricWorst::Absent(_) | MetricWorst::NoCandidate => None,
     }
+}
+
+/// Thresholds that cut through the generated files' values.
+pub(crate) fn any_thresholds() -> impl Strategy<Value = Thresholds> {
+    (
+        0usize..=40,
+        prop::sample::select(vec![0.5, 1.25, 2.5, 3.0, 6.0]),
+        0usize..=6,
+        0usize..=3,
+    )
+        .prop_map(
+            |(max_sentence_len, max_mdd, max_tree_depth, max_clauses)| Thresholds {
+                max_sentence_len,
+                max_mdd,
+                max_tree_depth,
+                max_clauses,
+            },
+        )
+}
+
+/// `f` with every sentence's flags and its parse's flags recomputed from `t`.
+pub(crate) fn with_flags(mut f: FileAnalysis, t: &Thresholds) -> FileAnalysis {
+    for s in &mut f.sentences {
+        s.flags = if s.counts.words > t.max_sentence_len {
+            vec![Flag::LongSentence]
+        } else {
+            Vec::new()
+        };
+        if let Syntax::Parsed(x) = &mut s.syntax {
+            x.flags = syntactic_flags(&x.metrics, t);
+        }
+    }
+    f
 }

@@ -132,49 +132,16 @@ fn part([label, value, at, _]: &[String; 4], maximum: Option<String>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::{Syntax, analyze, analyze_parsed, syntactic_flags};
+    use crate::analysis::{analyze, analyze_parsed};
     use crate::prose::SourceFormat;
     use crate::summary::{Span, summarize, summarize_run};
     use crate::testing::{
-        EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, Run, any_file_analysis, any_run, measured_run,
-        run_files, source_for, tokens_from_conllu,
+        EXAMPLE_CONLLU, EXAMPLE_TEXT, FixtureParser, Run, any_file_analysis, any_run,
+        any_thresholds, measured_run, run_files, source_for, tokens_from_conllu, with_flags,
     };
     use crate::worst::{Aggregate, MetricWorst, sentence_worsts};
     use proptest::prelude::*;
     use proptest::test_runner::TestCaseError;
-
-    /// Thresholds that cut through the generated files' values.
-    fn any_thresholds() -> impl Strategy<Value = Thresholds> {
-        (
-            0usize..=40,
-            prop::sample::select(vec![0.5, 1.25, 2.5, 3.0, 6.0]),
-            0usize..=6,
-            0usize..=3,
-        )
-            .prop_map(|(max_sentence_len, max_mdd, max_tree_depth, max_clauses)| {
-                Thresholds {
-                    max_sentence_len,
-                    max_mdd,
-                    max_tree_depth,
-                    max_clauses,
-                }
-            })
-    }
-
-    /// `f` with every sentence's flags and its parse's flags recomputed from `t`.
-    fn with_flags(mut f: FileAnalysis, t: &Thresholds) -> FileAnalysis {
-        for s in &mut f.sentences {
-            s.flags = if s.counts.words > t.max_sentence_len {
-                vec![Flag::LongSentence]
-            } else {
-                Vec::new()
-            };
-            if let Syntax::Parsed(x) = &mut s.syntax {
-                x.flags = syntactic_flags(&x.metrics, t);
-            }
-        }
-        f
-    }
 
     /// Whether some sentence of `f` carries `rule`'s flag.
     fn some_sentence_flags(f: &FileAnalysis, rule: Rule) -> bool {
