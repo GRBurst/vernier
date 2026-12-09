@@ -111,6 +111,15 @@ enum SentenceRows {
 }
 
 impl Mode {
+    /// The aggregate the summaries hold: `analyze`'s, and for `check` the worst, which its exit
+    /// code judges.
+    fn aggregate(self) -> Aggregate {
+        match self {
+            Self::Analyze(aggregate, _) => aggregate,
+            Self::Check => Aggregate::Worst,
+        }
+    }
+
     /// `analyze`'s choice; `check` never shows rows (JSON `null`).
     fn rows(self) -> SentenceRows {
         match self {
@@ -132,17 +141,6 @@ fn args_and_mode(command: Command) -> (Args, Mode) {
             (analyze.args, Mode::Analyze(analyze.aggregate, rows))
         }
         Command::Check(args) => (args, Mode::Check),
-    }
-}
-
-impl Mode {
-    /// The aggregate the summaries hold: `analyze`'s, and for `check` the worst, which its exit
-    /// code judges.
-    fn aggregate(self) -> Aggregate {
-        match self {
-            Self::Analyze(aggregate, _) => aggregate,
-            Self::Check => Aggregate::Worst,
-        }
     }
 }
 
